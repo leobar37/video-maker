@@ -62,6 +62,8 @@ export interface PublishOptions {
   coverUrl?: SocialPost['coverUrl'];
   tiktokSettings?: SocialPost['tiktokSettings'];
   youtube?: SocialPost['youtube'];
+  mediaKind?: SocialPost['mediaKind'];
+  twitter?: SocialPost['twitter'];
   /** Stable key: one live post per intended publication. */
   idempotencyKey: string;
   /** Explicit spend cap (the paid-run gate). */
@@ -139,6 +141,8 @@ export async function runPublish(options: PublishOptions): Promise<PublishRunRes
     ...(options.coverUrl !== undefined ? { coverUrl: options.coverUrl } : {}),
     ...(options.tiktokSettings !== undefined ? { tiktokSettings: options.tiktokSettings } : {}),
     ...(options.youtube !== undefined ? { youtube: options.youtube } : {}),
+    ...(options.mediaKind !== undefined ? { mediaKind: options.mediaKind } : {}),
+    ...(options.twitter !== undefined ? { twitter: options.twitter } : {}),
   };
 
   const previous = await readJournal(journalAbsolute);

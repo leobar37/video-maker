@@ -79,6 +79,9 @@ tener `schemaVersion`, `videoId`, `language`, `durationSec` y segmentos
 Guía común: [edición → QA → aprobación → publicación](docs/creator-workflow.md).
 Pipeline de clips (ingesta por tramos, corte con snapping a silencio, rúbrica de selección
 y publicación por lotes): [docs/clip-pipeline.md](docs/clip-pipeline.md).
+Traer videos recientes de máquinas remotas (Mac → `imports/`): `bun run targets:scan` /
+`targets:pull` — protocolo en [docs/targets.md](docs/targets.md). Player con transcript
+sincronizado: `bun run targets:player`.
 `creator-*` consume un preset explícito de cliente y reglas por destino; no depende
 de leobar, de una red ni de una cantidad fija de cuentas. Cada proyecto empieza
 sin aprobaciones ni publicaciones heredadas.

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "destination": "imports",
+  "targets": [
+    {
+      "id": "mac",
+      "host": "mac",
+      "roots": ["Movies"],
+      "extensions": [".mp4", ".mov", ".mkv", ".webm", ".m4v"],
+      "exclude": [".gallery", ".DS_Store", "CacheClip", "CapCut", "TV", "Resolve Project Backups", "remote", "anydesk"],
+      "recentWindowDays": 7,
+      "minSizeMb": 1
+    }
+  ]
+}

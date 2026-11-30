@@ -16,11 +16,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { RevisionManifestSchema, StudioCatalogSchema, computeRevisionRootHash, sha256Hex, type CreatorBatchProgress, type StudioCatalog } from '@videomaker/schemas';
-import { StudioServiceError, storageObjectKeyForSha, type StudioStorage } from '@videomaker/studio';
+import { createCreativeAsset, snapshotAsset, StudioServiceError, storageObjectKeyForSha, type StudioStorage } from '@videomaker/studio';
 
-import { HTML_TEXT, HOSTILE_TITLE, MP4_BYTES, PNG_BYTES, PNG_THUMB_BYTES, SVG_TEXT, makeDashboardFixture, startTestDashboard, type DashboardFixture, type TestServer } from './fixtures';
+import { editAssetJson, HTML_TEXT, HOSTILE_TITLE, MP4_BYTES, PNG_BYTES, PNG_THUMB_BYTES, SVG_TEXT, makeDashboardFixture, startTestDashboard, type DashboardFixture, type TestServer } from './fixtures';
 import { createDashboardApp, resolveSealedOutput, startDashboardServer } from './server';
 import { isTailscaleIpv4, readDashboardServeState, resolveDashboardUrl, writeDashboardServeState, type ListenerProbeResult } from './tailscale';
+import { MAX_MARKDOWN_BYTES } from './markdown';
 
 /** Fake ss: a real all-interfaces LISTEN owned by the registered pid. */
 const listenerOk = async (): Promise<ListenerProbeResult> => ({ listening: true, allInterfaces: true, pidMatches: true });
@@ -248,20 +249,39 @@ describe('dashboard HTTP read-only (fixture compartida)', () => {
     expect(svg.status).toBe(200);
     expect(svg.headers.get('content-type')).toContain('image/svg+xml');
     expect(svg.headers.get('content-disposition')).toContain('attachment');
+    expect(svg.headers.get('content-security-policy')).not.toContain("media-src 'self'");
     expect(await svg.text()).toBe(SVG_TEXT);
     const svgDownload = await fetch(`${server.baseUrl}/api/files/${fixture.demoProjectId}/${fixture.svgAssetId}/${fixture.svgR1}/post.svg?download=1`);
     expect(svgDownload.headers.get('content-disposition')).toContain('attachment');
     const html = await fetch(`${server.baseUrl}/api/files/${fixture.demoProjectId}/${fixture.imageAssetId}/${fixture.imageR1}/slide`);
     expect(html.headers.get('content-type')).toContain('text/html');
     expect(html.headers.get('content-disposition')).toContain('attachment');
+    expect(html.headers.get('content-security-policy')).not.toContain("media-src 'self'");
     expect(await html.text()).toBe(HTML_TEXT);
   });
 
-  test('video: inline con content-type correcto (controles nativos en la UI)', async () => {
+  test('video inline permits the native direct player to load only its own media', async () => {
     const response = await fetch(`${server.baseUrl}/api/files/${fixture.soloProjectId}/${fixture.videoAssetId}/${fixture.videoR1}/spot`);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toContain('video/mp4');
     expect(response.headers.get('content-disposition')).toContain('inline');
+    const csp = response.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("media-src 'self'");
+    expect(csp).toContain('sandbox allow-same-origin');
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain('allow-scripts');
+    expect(csp).not.toContain('unsafe-inline');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4_BYTES);
+  });
+
+  test('forced video download keeps the restrictive attachment policy and bytes', async () => {
+    const response = await fetch(`${server.baseUrl}/api/files/${fixture.soloProjectId}/${fixture.videoAssetId}/${fixture.videoR1}/spot?download=1`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toContain('attachment');
+    expect(response.headers.get('content-security-policy')).not.toContain("media-src 'self'");
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4_BYTES);
   });
 
@@ -1013,4 +1033,187 @@ describe('opt-in operational dashboard seams (direct Request/Response, no listen
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+async function addMarkdownTestAsset(fixture: DashboardFixture, source = '# Documento sellado\n\n- Uno\n- Dos\n', mediaType = 'text/markdown') {
+  const assetId = 'document-notes';
+  await createCreativeAsset(fixture.ctx, { id: assetId, projectId: fixture.demoProjectId, kind: 'other', title: HOSTILE_TITLE });
+  const workingDir = path.join(fixture.root, 'projects', fixture.demoProjectId, 'assets', assetId);
+  await mkdir(path.join(workingDir, 'outputs'), { recursive: true });
+  await mkdir(path.join(workingDir, 'workroom'), { recursive: true });
+  await writeFile(path.join(workingDir, 'outputs', 'notes.md'), source);
+  await writeFile(path.join(workingDir, 'outputs', 'unsafe.html'), HTML_TEXT);
+  await writeFile(path.join(workingDir, 'outputs', 'unsafe.js'), 'alert(1);');
+  await writeFile(path.join(workingDir, 'outputs', 'unsafe.svg'), SVG_TEXT);
+  await writeFile(path.join(workingDir, 'outputs', 'image.png'), PNG_BYTES);
+  await writeFile(path.join(workingDir, 'outputs', 'plain.txt'), 'Plain text, not Markdown');
+  await writeFile(path.join(workingDir, 'workroom', 'private.md'), '# Not an output');
+  await editAssetJson(fixture.root, fixture.demoProjectId, assetId, (asset) => {
+    asset.outputs = [
+      { name: 'notes', path: 'outputs/notes.md', mediaType, role: 'deliverable', visibility: 'private' },
+      { name: 'html', path: 'outputs/unsafe.html', mediaType: 'text/html', role: 'deliverable', visibility: 'private' },
+      { name: 'javascript', path: 'outputs/unsafe.js', mediaType: 'application/javascript', role: 'deliverable', visibility: 'private' },
+      { name: 'svg', path: 'outputs/unsafe.svg', mediaType: 'image/svg+xml', role: 'deliverable', visibility: 'private' },
+      { name: 'image', path: 'outputs/image.png', mediaType: 'image/png', role: 'thumbnail', visibility: 'private' },
+      { name: 'plain', path: 'outputs/plain.txt', mediaType: 'text/plain', role: 'deliverable', visibility: 'private' },
+    ];
+  });
+  const snapshot = await snapshotAsset(fixture.ctx, { projectId: fixture.demoProjectId, assetId, note: 'standard Markdown fixture' });
+  const revisionId = snapshot.revision.revisionId;
+  const revisionDir = path.join(fixture.root, 'revisions', fixture.demoProjectId, assetId, revisionId);
+  const identity = `${fixture.demoProjectId}/${assetId}/${revisionId}`;
+  return { assetId, revisionId, revisionDir, workingDir, identity, source };
+}
+
+describe('sealed Markdown reader (direct Request/Response, no listener)', () => {
+  test('GET/HEAD render sealed output, preserve exact raw downloads and reject writes', async () => {
+    const fixture = await makeDashboardFixture('vm-dashboard-markdown');
+    try {
+      const document = await addMarkdownTestAsset(fixture);
+      const app = createDashboardApp({ workspaceDir: fixture.root });
+      // Working changes and deletions must never influence the reader.
+      await writeFile(path.join(document.workingDir, 'outputs', 'notes.md'), '# Unsealed edit');
+      const url = `http://dashboard.internal/api/markdown/${document.identity}/notes`;
+      const response = await app.fetch(new Request(url));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const csp = response.headers.get('content-security-policy')!;
+      for (const policy of ["script-src 'none'", "img-src 'none'", "frame-src 'none'", "form-action 'none'", 'sandbox']) expect(csp).toContain(policy);
+      expect(csp).not.toContain('unsafe-inline');
+      expect(csp).not.toContain('allow-scripts');
+      const html = await response.text();
+      expect(html).toContain('<h1>Documento sellado</h1>');
+      expect(html).not.toContain('Unsealed edit');
+      expect(html).not.toContain(HOSTILE_TITLE);
+      expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+      expect(html).toContain(`view=documents&amp;project=${fixture.demoProjectId}`);
+      expect(html).toContain(`/api/files/${document.identity}/notes?download=1`);
+      expect(html).not.toContain('<script');
+      const head = await app.fetch(new Request(url, { method: 'HEAD' }));
+      expect(head.status).toBe(200);
+      expect(head.headers.get('content-length')).toBe(String(new TextEncoder().encode(html).length));
+      expect(head.headers.get('content-security-policy')).toBe(csp);
+      expect(await head.text()).toBe('');
+      const raw = await app.fetch(new Request(`http://dashboard.internal/api/files/${document.identity}/notes`));
+      expect(raw.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+      expect(raw.headers.get('content-disposition')).toContain('attachment');
+      expect(await raw.text()).toBe(document.source);
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        expect((await app.fetch(new Request(url, { method }))).status).toBe(405);
+      }
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test('alias text/x-markdown works; HTML/JS/SVG/raster are not Markdown and retain raw file policy', async () => {
+    const fixture = await makeDashboardFixture('vm-dashboard-markdown-types');
+    try {
+      const document = await addMarkdownTestAsset(fixture, '# Alias', 'text/x-markdown');
+      const app = createDashboardApp({ workspaceDir: fixture.root });
+      expect((await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/notes`))).status).toBe(200);
+      for (const name of ['html', 'javascript', 'svg', 'image', 'plain']) {
+        const response = await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/${name}`));
+        expect(response.status).toBe(400);
+        expect(errorOf(await envelopeOf(response)).code).toBe('INVALID_INPUT');
+        if (name !== 'image') {
+          const raw = await app.fetch(new Request(`http://dashboard.internal/api/files/${document.identity}/${name}`));
+          expect(raw.status).toBe(200);
+          expect(raw.headers.get('content-disposition')).toContain('attachment');
+        }
+      }
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test('private storage fallback is SHA-addressed and Markdown never fetches linked images', async () => {
+    const fixture = await makeDashboardFixture('vm-dashboard-markdown-storage');
+    try {
+      const document = await addMarkdownTestAsset(fixture, '# Remote seal\n\n![external](https://external.invalid/image.png)');
+      const sealedPath = path.join(document.revisionDir, 'files', 'outputs', 'notes.md');
+      const bytes = new Uint8Array(await readFile(sealedPath));
+      const key = storageObjectKeyForSha(await sha256Hex(bytes));
+      await rm(sealedPath);
+      const storage = fakeStorage(new Map([[key, bytes]]));
+      const app = createDashboardApp({ workspaceDir: fixture.root, storage });
+      const response = await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/notes`));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('[Imagen: external]');
+      expect(storage.getKeys).toEqual([key]);
+      const corrupt = createDashboardApp({ workspaceDir: fixture.root, storage: fakeStorage(new Map([[key, PNG_BYTES]])) });
+      expect((await corrupt.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/notes`))).status).toBe(409);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test('undeclared outputs and encoded traversal never become readable paths', async () => {
+    const fixture = await makeDashboardFixture('vm-dashboard-markdown-paths');
+    try {
+      const document = await addMarkdownTestAsset(fixture);
+      const app = createDashboardApp({ workspaceDir: fixture.root });
+      for (const name of ['unknown', 'private.md', 'manifest.json']) {
+        const response = await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/${name}`));
+        expect(response.status).toBe(404);
+      }
+      for (const name of ['..%2Fworkroom%2Fprivate.md', '%252e%252e%252fnotes']) {
+        const response = await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/${name}`));
+        expect(response.status).toBe(400);
+        expect(errorOf(await envelopeOf(response)).code).toBe('INVALID_INPUT');
+      }
+      const traversalId = await app.fetch(new Request(`http://dashboard.internal/api/markdown/..%2Fetc/${document.assetId}/${document.revisionId}/notes`));
+      expect(traversalId.status).toBe(400);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test('render size limit does not affect original downloads', async () => {
+    const fixture = await makeDashboardFixture('vm-dashboard-markdown-size');
+    try {
+      const document = await addMarkdownTestAsset(fixture, 'á'.repeat(MAX_MARKDOWN_BYTES / 2 + 1));
+      const app = createDashboardApp({ workspaceDir: fixture.root });
+      const response = await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/notes`));
+      expect(response.status).toBe(413);
+      expect(errorOf(await envelopeOf(response)).message).toContain('descarga el original');
+      const raw = await app.fetch(new Request(`http://dashboard.internal/api/files/${document.identity}/notes?download=1`));
+      expect(raw.status).toBe(200);
+      expect(await raw.text()).toBe(document.source);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  for (const tamper of ['rootHash', 'identity', 'bytes', 'byte-count', 'symlink'] as const) {
+    test(`Markdown reuses sealed integrity rejection: ${tamper}`, async () => {
+      const fixture = await makeDashboardFixture(`vm-dashboard-markdown-${tamper}`);
+      try {
+        const document = await addMarkdownTestAsset(fixture);
+        const manifestPath = path.join(document.revisionDir, 'manifest.json');
+        const manifest = RevisionManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+        const sealedPath = path.join(document.revisionDir, 'files', 'outputs', 'notes.md');
+        if (tamper === 'rootHash') manifest.rootHash = 'a'.repeat(64);
+        if (tamper === 'identity') manifest.revisionId = 'another-revision';
+        if (tamper === 'bytes') await writeFile(sealedPath, '# Tampered');
+        if (tamper === 'byte-count') {
+          manifest.files.find((file) => file.path === 'outputs/notes.md')!.bytes++;
+          manifest.rootHash = await computeRevisionRootHash(manifest);
+        }
+        if (tamper === 'symlink') {
+          await rename(sealedPath, `${sealedPath}.outside`);
+          await symlink(`${sealedPath}.outside`, sealedPath);
+        }
+        await writeFile(manifestPath, JSON.stringify(manifest));
+        const app = createDashboardApp({ workspaceDir: fixture.root });
+        const response = await app.fetch(new Request(`http://dashboard.internal/api/markdown/${document.identity}/notes`));
+        expect(response.status).toBe(tamper === 'symlink' ? 400 : 409);
+        expect(errorOf(await envelopeOf(response)).code).toBe(tamper === 'symlink' ? 'PATH_UNSAFE' : 'HASH_MISMATCH');
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+  }
 });

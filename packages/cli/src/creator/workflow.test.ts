@@ -182,7 +182,7 @@ async function seedClaim(project: string, deps: CreatorDeps, preset: Preset, wit
 }
 
 function proofPost(intent: CreatorIntent, id = 'proven-remote', status = 'published'): ProofPost {
-  if (!intent.evidence) throw new Error('Proof fixture requires original evidence');
+  if (!intent.evidence?.videoUrl || !intent.evidence.coverUrl) throw new Error('Proof fixture requires original legacy evidence');
   return {
     _id: id, profileId: intent.evidence.profileId, content: intent.evidence.content,
     createdAt: intent.evidence.submittedAt,

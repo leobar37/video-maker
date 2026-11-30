@@ -504,3 +504,71 @@ describe('explicit reconcile appends proof, never POSTs', () => {
     expect(await journal.readAll()).toHaveLength(1);
   });
 });
+
+interface GalleryProofPost {
+  _id: string;
+  profileId: string;
+  content: string;
+  title?: string;
+  createdAt: string;
+  mediaItems?: Array<{ url: string; type: 'image' }>;
+  platforms: Array<{ platform: string; accountId: string; status: string; platformPostUrl: string }>;
+}
+describe('nonvideo immutable target payload reconciliation', () => {
+  const images: RemotePostEvidence = {
+    profileId: 'profile-1', platform: 'twitter', accountId: 'account-1', mediaKind: 'images',
+    content: 'Reviewed copy', title: 'Reviewed title',
+    mediaItems: [{ url: 'https://cdn.example/b.png', type: 'image' }, { url: 'https://cdn.example/a.jpg', type: 'image' }],
+    createdAfter: '2026-09-24T10:00:00.000Z', createdBefore: '2026-09-24T11:00:00.000Z',
+  };
+  const imagePost = () => ({
+    _id: 'image-post', profileId: images.profileId, content: images.content, title: images.title,
+    createdAt: '2026-09-24T10:30:00.000Z', mediaItems: images.mediaItems,
+    platforms: [{ platform: images.platform, accountId: images.accountId, status: 'published', platformPostUrl: 'https://social.example/image-post' }],
+  });
+  it('proves exact ordered gallery and rejects changed copy/title/order/type/target even with stored ID or echoed key', async () => {
+    const mutations: Array<(value: GalleryProofPost) => unknown> = [
+      (value) => ({ ...value, content: 'Changed' }), (value) => ({ ...value, title: 'Changed' }),
+      (value) => ({ ...value, mediaItems: [...value.mediaItems!].reverse() }),
+      (value) => ({ ...value, mediaItems: value.mediaItems!.map((item) => ({ ...item, type: 'video' })) }),
+      (value) => ({ ...value, platforms: [{ ...value.platforms[0], accountId: 'wrong-account' }] }),
+      (value) => ({ ...value, profileId: 'wrong-profile' }),
+      (value) => ({ ...value, mediaItems: value.mediaItems!.slice(0, 1) }),
+      (value) => ({ ...value, platforms: [{ ...value.platforms[0], customContent: 'Different target copy' }] }),
+      (value) => ({ ...value, platforms: [{ ...value.platforms[0], customMedia: [{ url: 'https://cdn.example/wrong.png', type: 'image' }] }] }),
+      (value) => ({ ...value, platforms: [{ ...value.platforms[0], customMedia: 'malformed' }] }),
+    ];
+    const exact = harness(() => ({ status: 200, body: { post: imagePost() } }));
+    expect(await remoteReconcileLookup(exact.client, { remoteId: 'image-post', evidence: images })('key-1', exact.ctx)).toMatchObject({ verdict: 'found', outcome: 'published' });
+    for (const mutate of mutations) {
+      const h = harness(() => ({ status: 200, body: { post: mutate(imagePost()) } }));
+      expect((await remoteReconcileLookup(h.client, { remoteId: 'image-post', evidence: images })('key-1', h.ctx)).verdict).toBe('inconclusive');
+      const echoed = harness(() => ({ status: 200, body: listing([{ ...mutate(imagePost()) as Record<string, unknown>, idempotencyKey: 'key-1' }]) }));
+      expect((await remoteReconcileLookup(echoed.client, { evidence: images })('key-1', echoed.ctx)).verdict).toBe('inconclusive');
+    }
+  });
+  it('text-only requires explicit empty ordered media, not absent or unexpected images', async () => {
+    const evidence: RemotePostEvidence = { ...images, mediaKind: 'text', mediaItems: [] };
+    for (const mediaItems of [undefined, images.mediaItems, []]) {
+      const h = harness(() => ({ status: 200, body: { post: { ...imagePost(), mediaItems } } }));
+      const result = await remoteReconcileLookup(h.client, { remoteId: 'image-post', evidence })('key-1', h.ctx);
+      expect(result.verdict).toBe(Array.isArray(mediaItems) && mediaItems.length === 0 ? 'found' : 'inconclusive');
+    }
+  });
+  it('thread root-only receipt is uncertain; exact completed native operation is published without inventing per-item receipts', async () => {
+    const threadItems = [{ content: 'Root', mediaItems: images.mediaItems! }, { content: 'Reply', mediaItems: [] }];
+    const evidence: RemotePostEvidence = { ...images, mediaKind: 'thread', mediaItems: [], threadItems };
+    for (const operationStatus of [undefined, 'processing', 'published']) {
+      const h = harness(() => ({ status: 200, body: { post: { ...imagePost(), status: operationStatus, mediaItems: [],
+        platforms: [{ ...imagePost().platforms[0], customMedia: [], platformSpecificData: { threadItems } }],
+      } } }));
+      const finding = await remoteReconcileLookup(h.client, { remoteId: 'image-post', evidence })('key-1', h.ctx);
+      expect(finding.outcome).toBe(operationStatus === 'published' ? 'published' : 'uncertain');
+      if (operationStatus === 'published') expect(finding.detail).toContain('individual item receipts unavailable');
+    }
+    const partial = harness(() => ({ status: 200, body: { post: { ...imagePost(), status: 'published', mediaItems: [],
+      platforms: [{ ...imagePost().platforms[0], customMedia: [], platformSpecificData: { threadItems: threadItems.slice(0, 1) } }],
+    } } }));
+    expect((await remoteReconcileLookup(partial.client, { remoteId: 'image-post', evidence })('key-1', partial.ctx)).verdict).toBe('inconclusive');
+  });
+});

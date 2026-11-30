@@ -24,6 +24,7 @@ import { Route as AppAdminClientsIndexRouteImport } from './routes/_app.admin.cl
 import { Route as AppAdminClientsClientIdRouteImport } from './routes/_app.admin.clients.$clientId'
 import { Route as AppPortalClientIdIndexRouteImport } from './routes/_app.portal.$clientId.index'
 import { Route as AppPortalClientIdAssetsRouteImport } from './routes/_app.portal.$clientId.assets'
+import { Route as AppPortalClientIdCalendarsRouteImport } from './routes/_app.portal.$clientId.calendars'
 import { Route as AppPortalClientIdInstagramRouteImport } from './routes/_app.portal.$clientId.instagram'
 import { Route as AppPortalClientIdMaterialsRouteImport } from './routes/_app.portal.$clientId.materials'
 import { Route as AppPortalClientIdPostsRouteImport } from './routes/_app.portal.$clientId.posts'
@@ -108,6 +109,12 @@ const AppPortalClientIdAssetsRoute = AppPortalClientIdAssetsRouteImport.update({
   path: '/assets',
   getParentRoute: () => AppPortalClientIdRoute,
 } as any)
+const AppPortalClientIdCalendarsRoute =
+  AppPortalClientIdCalendarsRouteImport.update({
+    id: '/calendars',
+    path: '/calendars',
+    getParentRoute: () => AppPortalClientIdRoute,
+  } as any)
 const AppPortalClientIdInstagramRoute =
   AppPortalClientIdInstagramRouteImport.update({
     id: '/instagram',
@@ -175,6 +182,7 @@ export interface FileRoutesByFullPath {
   '/portal/': typeof AppPortalIndexRoute
   '/admin/clients/$clientId': typeof AppAdminClientsClientIdRouteWithChildren
   '/portal/$clientId/assets': typeof AppPortalClientIdAssetsRoute
+  '/portal/$clientId/calendars': typeof AppPortalClientIdCalendarsRoute
   '/portal/$clientId/instagram': typeof AppPortalClientIdInstagramRoute
   '/portal/$clientId/materials': typeof AppPortalClientIdMaterialsRoute
   '/portal/$clientId/posts': typeof AppPortalClientIdPostsRoute
@@ -198,6 +206,7 @@ export interface FileRoutesByTo {
   '/api/v1/$': typeof ApiV1SplatRoute
   '/portal': typeof AppPortalIndexRoute
   '/portal/$clientId/assets': typeof AppPortalClientIdAssetsRoute
+  '/portal/$clientId/calendars': typeof AppPortalClientIdCalendarsRoute
   '/portal/$clientId/instagram': typeof AppPortalClientIdInstagramRoute
   '/portal/$clientId/materials': typeof AppPortalClientIdMaterialsRoute
   '/portal/$clientId/posts': typeof AppPortalClientIdPostsRoute
@@ -225,6 +234,7 @@ export interface FileRoutesById {
   '/_app/portal/': typeof AppPortalIndexRoute
   '/_app/admin/clients/$clientId': typeof AppAdminClientsClientIdRouteWithChildren
   '/_app/portal/$clientId/assets': typeof AppPortalClientIdAssetsRoute
+  '/_app/portal/$clientId/calendars': typeof AppPortalClientIdCalendarsRoute
   '/_app/portal/$clientId/instagram': typeof AppPortalClientIdInstagramRoute
   '/_app/portal/$clientId/materials': typeof AppPortalClientIdMaterialsRoute
   '/_app/portal/$clientId/posts': typeof AppPortalClientIdPostsRoute
@@ -252,6 +262,7 @@ export interface FileRouteTypes {
     | '/portal/'
     | '/admin/clients/$clientId'
     | '/portal/$clientId/assets'
+    | '/portal/$clientId/calendars'
     | '/portal/$clientId/instagram'
     | '/portal/$clientId/materials'
     | '/portal/$clientId/posts'
@@ -275,6 +286,7 @@ export interface FileRouteTypes {
     | '/api/v1/$'
     | '/portal'
     | '/portal/$clientId/assets'
+    | '/portal/$clientId/calendars'
     | '/portal/$clientId/instagram'
     | '/portal/$clientId/materials'
     | '/portal/$clientId/posts'
@@ -301,6 +313,7 @@ export interface FileRouteTypes {
     | '/_app/portal/'
     | '/_app/admin/clients/$clientId'
     | '/_app/portal/$clientId/assets'
+    | '/_app/portal/$clientId/calendars'
     | '/_app/portal/$clientId/instagram'
     | '/_app/portal/$clientId/materials'
     | '/_app/portal/$clientId/posts'
@@ -433,6 +446,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPortalClientIdAssetsRouteImport
       parentRoute: typeof AppPortalClientIdRoute
     }
+    '/_app/portal/$clientId/calendars': {
+      id: '/_app/portal/$clientId/calendars'
+      path: '/calendars'
+      fullPath: '/portal/$clientId/calendars'
+      preLoaderRoute: typeof AppPortalClientIdCalendarsRouteImport
+      parentRoute: typeof AppPortalClientIdRoute
+    }
     '/_app/portal/$clientId/instagram': {
       id: '/_app/portal/$clientId/instagram'
       path: '/instagram'
@@ -501,6 +521,7 @@ declare module '@tanstack/react-router' {
 
 interface AppPortalClientIdRouteChildren {
   AppPortalClientIdAssetsRoute: typeof AppPortalClientIdAssetsRoute
+  AppPortalClientIdCalendarsRoute: typeof AppPortalClientIdCalendarsRoute
   AppPortalClientIdInstagramRoute: typeof AppPortalClientIdInstagramRoute
   AppPortalClientIdMaterialsRoute: typeof AppPortalClientIdMaterialsRoute
   AppPortalClientIdPostsRoute: typeof AppPortalClientIdPostsRoute
@@ -509,6 +530,7 @@ interface AppPortalClientIdRouteChildren {
 
 const AppPortalClientIdRouteChildren: AppPortalClientIdRouteChildren = {
   AppPortalClientIdAssetsRoute: AppPortalClientIdAssetsRoute,
+  AppPortalClientIdCalendarsRoute: AppPortalClientIdCalendarsRoute,
   AppPortalClientIdInstagramRoute: AppPortalClientIdInstagramRoute,
   AppPortalClientIdMaterialsRoute: AppPortalClientIdMaterialsRoute,
   AppPortalClientIdPostsRoute: AppPortalClientIdPostsRoute,

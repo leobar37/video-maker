@@ -25,7 +25,7 @@ docs/artifacts/
 # Video/clip projects: generated artifacts (source media, frames, analysis,
 # renders, dashboards, spend/publication journals) — never repo material.
 # (Tracked fixtures like projects/demo stay tracked; only new artifacts hide.)
-projects/
+/projects/
 # Project folders of content work (posts, covers) — preserved on disk and
 # backed up, never committed.
 bfc/
@@ -47,3 +47,6 @@ bfc/
 *.aac
 *.flac
 *.opus
+
+# Imports de targets (videos traídos por targets-pull; estado local)
+imports/

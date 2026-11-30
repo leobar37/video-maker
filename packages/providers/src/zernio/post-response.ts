@@ -15,6 +15,10 @@ export interface CreatedPlatform {
   errorCategory?: string;
   errorSource?: string;
   scheduledFor?: string;
+  customContent?: string;
+  customMedia?: CreatedMediaItem[];
+  platformSpecificData?: Record<string, unknown>;
+  invalidContentPayload?: boolean;
 }
 
 export interface CreatedMediaItem {
@@ -33,6 +37,7 @@ export interface CreatedPost {
   invalidProfileId?: boolean;
   content?: string;
   mediaItems?: CreatedMediaItem[];
+  title?: string;
   createdAt?: string;
   scheduledFor?: string;
   queuedFromProfile?: string;
@@ -106,6 +111,7 @@ export function extractCreatedPost(body: unknown): CreatedPost | null {
     profileId: identityOf(nested.profileId),
     invalidProfileId: nested.profileId !== undefined && !identityOf(nested.profileId),
     content: typeof nested.content === 'string' ? nested.content : undefined,
+    title: typeof nested.title === 'string' ? nested.title : undefined,
     createdAt: stringField(nested.createdAt),
     scheduledFor: stringField(nested.scheduledFor),
     queuedFromProfile: identityOf(nested.queuedFromProfile),
@@ -140,6 +146,12 @@ export function extractCreatedPost(body: unknown): CreatedPost | null {
         errorCategory: stringField(entry.errorCategory),
         errorSource: stringField(entry.errorSource),
         scheduledFor: stringField(entry.scheduledFor),
+        customContent: typeof entry.customContent === 'string' ? entry.customContent : undefined,
+        customMedia: Array.isArray(entry.customMedia) && entry.customMedia.every((media) => isRecord(media) && typeof media.url === 'string' && typeof media.type === 'string')
+          ? entry.customMedia.map((media) => ({ url: String(asRecord(media).url), type: String(asRecord(media).type), thumbnail: stringField(asRecord(media).thumbnail) })) : undefined,
+        platformSpecificData: isRecord(entry.platformSpecificData) ? entry.platformSpecificData : undefined,
+        invalidContentPayload: (entry.customContent !== undefined && typeof entry.customContent !== 'string') ||
+          (entry.customMedia !== undefined && (!Array.isArray(entry.customMedia) || !entry.customMedia.every((media) => isRecord(media) && typeof media.url === 'string' && typeof media.type === 'string'))),
       };
     }),
   };

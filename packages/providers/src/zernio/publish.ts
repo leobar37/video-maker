@@ -77,6 +77,16 @@ export function validateSocialPost(post: SocialPost): { ok: boolean; problems: s
   for (const [index, url] of post.media.entries()) {
     if (!isHttpUrl(url)) problems.push(`media[${index}] must be an absolute http(s) URL`);
   }
+  if (post.mediaKind && (post.coverUrl || post.youtube || post.tiktokSettings)) problems.push('Nonvideo posts cannot carry video cover/settings');
+  if (post.mediaKind === 'text' && post.media.length) problems.push('Text-only posts require media=[]');
+  if (post.mediaKind === 'images' && !post.media.length) problems.push('Image posts require ordered media');
+  if (post.mediaKind === 'thread') {
+    if (post.media.length || !post.twitter || post.twitter.threadItems.length < 2) problems.push('Native thread requires complete ordered twitter.threadItems and no top-level media');
+    for (const item of post.twitter?.threadItems ?? []) {
+      if (!item.content.trim() || item.mediaItems.length > 4) problems.push('Invalid thread copy/image count');
+      if (item.mediaItems.some((media) => media.type !== 'image' || !isHttpUrl(media.url))) problems.push('Thread images require explicit image type and public URLs');
+    }
+  } else if (post.twitter) problems.push('twitter.threadItems requires explicit thread mode');
   if (post.scheduledFor !== undefined && !Number.isFinite(Date.parse(post.scheduledFor))) {
     problems.push('scheduledFor must be an ISO timestamp');
   }
@@ -96,13 +106,15 @@ export function buildPostBody(
     content: post.text,
     mediaItems: post.media.map((url) => ({
       url,
-      ...(post.coverUrl ? { type: 'video', thumbnail: post.coverUrl } : {}),
+      ...(post.mediaKind === 'images' ? { type: 'image' } : post.coverUrl ? { type: 'video', thumbnail: post.coverUrl } : {}),
     })),
     platforms: [{
       platform: target.platform,
       accountId: target.accountId,
       ...(target.platform === 'youtube' && post.youtube
         ? { platformSpecificData: post.youtube } : {}),
+      ...(target.platform === 'twitter' && post.twitter
+        ? { customMedia: [], platformSpecificData: post.twitter } : {}),
     }],
     ...(post.title !== undefined ? { title: post.title } : {}),
     ...(post.tags !== undefined ? { tags: post.tags } : {}),
@@ -226,6 +238,11 @@ export class ZernioPublisher implements Publisher {
       throw new PostValidationError(['explicit profile account is missing or unhealthy']);
     }
     const target = resolveAccountRef(accounts, post.account);
+    if (post.mediaKind && (target.platform === 'youtube' || target.platform === 'tiktok' ||
+      (post.mediaKind === 'text' && target.platform === 'instagram') ||
+      (post.mediaKind === 'thread' && target.platform !== 'twitter'))) {
+      throw new PostValidationError(['Unsupported nonvideo platform/mode']);
+    }
     const body = buildPostBody(post, target, {
       scheduled: mode.scheduled,
       timezone: this.#timezone,
@@ -278,16 +295,19 @@ export class ZernioPublisher implements Publisher {
     if (recognizedReceiptStatus || (response.status >= 200 && response.status < 300) || conflict) {
       const receipt = recognizedReceiptStatus && created
         ? targetReceiptOf(created, { ...target, profileId: post.profileId }) : undefined;
+      const threadOperationPublished = post.mediaKind === 'thread' && created?.status?.toLowerCase() === 'published' &&
+        receipt?.outcome === 'published' && JSON.stringify(receipt.platform?.platformSpecificData?.threadItems) === JSON.stringify(post.twitter?.threadItems);
       const remoteId = created?.id ?? extractReceiptPostId(response.body);
       const entry: PublicationJournalEntry = {
         schemaVersion: 1,
         idempotencyKey,
         attempt,
-        outcome: receipt?.outcome ?? 'uncertain',
+        outcome: post.mediaKind === 'thread' && receipt?.outcome === 'published' && !threadOperationPublished ? 'uncertain' : receipt?.outcome ?? 'uncertain',
         at: at(),
         remoteId,
-        url: receipt?.url,
-        detail: `POST /posts → HTTP ${response.status}: ${receipt?.detail ?? (conflict
+        url: post.mediaKind === 'thread' && !threadOperationPublished ? undefined : receipt?.url,
+        detail: threadOperationPublished ? 'Native thread operation receipt; individual item receipts unavailable'
+          : `POST /posts → HTTP ${response.status}: ${receipt?.detail ?? (conflict
           ? 'original idempotent request is still processing; reconcile required'
           : 'no receipt proving target state; the remote outcome is unknown — reconcile required')}`,
       };

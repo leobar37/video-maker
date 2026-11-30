@@ -6,7 +6,9 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./editing": "./src/pipeline/long-edit.ts",
+    "./creator": "./src/creator/index.ts"
   },
   "scripts": {
     "build": "tsc --noEmit -p tsconfig.json"

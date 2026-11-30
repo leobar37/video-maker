@@ -9,6 +9,7 @@ import type {
   PortalClientView,
 } from '@videomaker/customer-assets';
 import type { PortalDb } from './db';
+import { handleCalendarApi } from './calendar-api';
 
 /** Re-exported for the thin route file and test fixtures. */
 export type { RequestDeps, PortalEnv, Principal } from './access';
@@ -70,7 +71,12 @@ import {
   resolveGuestLinkAccess,
 } from './asset-links';
 import { getMaterialForPrincipal, listMaterialsForClient, serveMaterialContent } from './materials';
-import { completeDelivery, createDelivery, listAssetsForClient, serveDeliveryOutput } from './deliveries';
+import {
+  completeDelivery,
+  createDelivery,
+  listAssetsForClient,
+  serveDeliveryOutput,
+} from './deliveries';
 import {
   createPost,
   getGridState,
@@ -93,7 +99,11 @@ import {
 
 const MAX_JSON_BYTES = 1024 * 1024;
 
-function jsonResponse(body: unknown, status: number, extraHeaders: HeadersInit = {}): Response {
+export function jsonResponse(
+  body: unknown,
+  status: number,
+  extraHeaders: HeadersInit = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', ...extraHeaders },
@@ -104,7 +114,7 @@ function errorEnvelope(error: PortalError, requestId: string): ApiError {
   return { error: { code: error.code, message: error.message, requestId } };
 }
 
-function errorToResponse(error: unknown, requestId: string): Response {
+export function errorToResponse(error: unknown, requestId: string): Response {
   if (error instanceof PortalError) {
     return jsonResponse(errorEnvelope(error, requestId), error.status);
   }
@@ -129,7 +139,7 @@ function errorToResponse(error: unknown, requestId: string): Response {
   );
 }
 
-async function parseJsonBody(request: Request): Promise<unknown> {
+export async function parseJsonBody(request: Request): Promise<unknown> {
   const text = await request.text();
   if (text.length > MAX_JSON_BYTES) {
     throw new PortalError(413, 'payload_too_large', 'Request body exceeds the JSON limit.');
@@ -138,7 +148,7 @@ async function parseJsonBody(request: Request): Promise<unknown> {
   return JSON.parse(text) as unknown;
 }
 
-function idempotencyKeyOf(request: Request): string | null {
+export function idempotencyKeyOf(request: Request): string | null {
   const raw = request.headers.get('idempotency-key');
   if (raw === null) return null;
   const trimmed = raw.trim();
@@ -161,7 +171,7 @@ interface IdempotencyScope {
  * payload fingerprint replays the stored response; a different payload is a
  * 409. The recorded response is the handler's JSON result.
  */
-async function runIdempotent(
+export async function runIdempotent(
   db: PortalDb,
   scope: IdempotencyScope,
   successStatus: number,
@@ -177,7 +187,10 @@ async function runIdempotent(
   if (outcome.mode === 'replay') {
     return new Response(outcome.body, {
       status: outcome.status,
-      headers: { 'content-type': 'application/json; charset=utf-8', 'idempotency-replayed': 'true' },
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'idempotency-replayed': 'true',
+      },
     });
   }
   try {
@@ -271,14 +284,22 @@ function validateInitUploadBody(raw: unknown): InitUploadRequest {
   const name = sanitizeDisplayName(body.name);
   if (name !== undefined) request.name = name;
   if (body.deliveryId !== undefined) {
-    if (typeof body.deliveryId !== 'string' || body.deliveryId.length === 0 || body.deliveryId.length > 64) {
+    if (
+      typeof body.deliveryId !== 'string' ||
+      body.deliveryId.length === 0 ||
+      body.deliveryId.length > 64
+    ) {
       throw badRequest('deliveryId has an invalid format.');
     }
     request.deliveryId = body.deliveryId;
   }
   if (body.outputName !== undefined) request.outputName = requireOutputName(body.outputName);
   if (body.portalProjectId !== undefined) {
-    if (typeof body.portalProjectId !== 'string' || body.portalProjectId.length === 0 || body.portalProjectId.length > 64) {
+    if (
+      typeof body.portalProjectId !== 'string' ||
+      body.portalProjectId.length === 0 ||
+      body.portalProjectId.length > 64
+    ) {
       throw badRequest('portalProjectId has an invalid format.');
     }
     request.portalProjectId = body.portalProjectId;
@@ -286,7 +307,7 @@ function validateInitUploadBody(raw: unknown): InitUploadRequest {
   return request;
 }
 
-interface RouteContext {
+export interface RouteContext {
   request: Request;
   deps: RequestDeps;
   principal: Principal;
@@ -308,7 +329,10 @@ function validateGuestInitBody(raw: unknown): GuestInitUploadRequest {
   if (typeof body.declaredBytes !== 'number' || !Number.isInteger(body.declaredBytes)) {
     throw badRequest('declaredBytes must be an integer.');
   }
-  const input: GuestInitUploadRequest = { mediaType: body.mediaType, declaredBytes: body.declaredBytes };
+  const input: GuestInitUploadRequest = {
+    mediaType: body.mediaType,
+    declaredBytes: body.declaredBytes,
+  };
   const name = sanitizeDisplayName(body.name);
   if (name !== undefined) input.name = name;
   return input;
@@ -342,24 +366,39 @@ async function handleGuestRoute(
     if (rest.length === 1 && rest[0] === 'uploads' && request.method === 'POST') {
       const payload = await parseJsonBody(request);
       const input = validateGuestInitBody(payload);
-      const result = await runIdempotent(db, {
-        principal: guest.principal,
-        clientId: guest.request.portalClientId,
-        operation: 'request.uploads.init',
-        payload,
-        rawKey: idempotencyKeyOf(request),
-      }, 201, async () => guestInitUpload(db, guest, input));
+      const result = await runIdempotent(
+        db,
+        {
+          principal: guest.principal,
+          clientId: guest.request.portalClientId,
+          operation: 'request.uploads.init',
+          payload,
+          rawKey: idempotencyKeyOf(request),
+        },
+        201,
+        async () => guestInitUpload(db, guest, input),
+      );
       return withNoStore(result);
     }
 
     // PUT /api/v1/r/:token/uploads/:sessionId/content
-    if (rest.length === 3 && rest[0] === 'uploads' && rest[2] === 'content' && request.method === 'PUT') {
+    if (
+      rest.length === 3 &&
+      rest[0] === 'uploads' &&
+      rest[2] === 'content' &&
+      request.method === 'PUT'
+    ) {
       const result = await guestPutUploadContent(db, bucket, guest, rest[1]!, request.body);
       return jsonResponse(result, 200, { 'cache-control': 'no-store' });
     }
 
     // POST /api/v1/r/:token/uploads/:sessionId/complete
-    if (rest.length === 3 && rest[0] === 'uploads' && rest[2] === 'complete' && request.method === 'POST') {
+    if (
+      rest.length === 3 &&
+      rest[0] === 'uploads' &&
+      rest[2] === 'complete' &&
+      request.method === 'POST'
+    ) {
       const result = await guestCompleteUpload(db, bucket, guest, rest[1]!, requestId);
       return jsonResponse(result, result.replayed ? 200 : 201, { 'cache-control': 'no-store' });
     }
@@ -392,31 +431,48 @@ async function handleGuestAssetRoute(
 
     // GET /api/v1/a/:token — minimal view (titles/state/expiry/quota).
     if (rest.length === 0 && request.method === 'GET') {
-      return jsonResponse(await guestAssetLinkView(db, guest.link), 200, { 'cache-control': 'no-store' });
+      return jsonResponse(await guestAssetLinkView(db, guest.link), 200, {
+        'cache-control': 'no-store',
+      });
     }
 
     // POST /api/v1/a/:token/uploads — init with the client-quota reservation.
     if (rest.length === 1 && rest[0] === 'uploads' && request.method === 'POST') {
       const payload = await parseJsonBody(request);
       const input = validateGuestInitBody(payload);
-      const result = await runIdempotent(db, {
-        principal: guest.principal,
-        clientId: guest.link.portalClientId,
-        operation: 'asset_link.uploads.init',
-        payload,
-        rawKey: idempotencyKeyOf(request),
-      }, 201, async () => guestLinkInitUpload(db, guest, input));
+      const result = await runIdempotent(
+        db,
+        {
+          principal: guest.principal,
+          clientId: guest.link.portalClientId,
+          operation: 'asset_link.uploads.init',
+          payload,
+          rawKey: idempotencyKeyOf(request),
+        },
+        201,
+        async () => guestLinkInitUpload(db, guest, input),
+      );
       return withNoStore(result);
     }
 
     // PUT /api/v1/a/:token/uploads/:sessionId/content
-    if (rest.length === 3 && rest[0] === 'uploads' && rest[2] === 'content' && request.method === 'PUT') {
+    if (
+      rest.length === 3 &&
+      rest[0] === 'uploads' &&
+      rest[2] === 'content' &&
+      request.method === 'PUT'
+    ) {
       const result = await guestLinkPutUploadContent(db, bucket, guest, rest[1]!, request.body);
       return jsonResponse(result, 200, { 'cache-control': 'no-store' });
     }
 
     // POST /api/v1/a/:token/uploads/:sessionId/complete
-    if (rest.length === 3 && rest[0] === 'uploads' && rest[2] === 'complete' && request.method === 'POST') {
+    if (
+      rest.length === 3 &&
+      rest[0] === 'uploads' &&
+      rest[2] === 'complete' &&
+      request.method === 'POST'
+    ) {
       const result = await guestLinkCompleteUpload(db, bucket, guest, rest[1]!, requestId);
       return jsonResponse(result, result.replayed ? 200 : 201, { 'cache-control': 'no-store' });
     }
@@ -445,11 +501,13 @@ function validateMintAssetLinkBody(raw: unknown): MintAssetLinkBody {
     studioAssetId: typeof body.studioAssetId === 'string' ? body.studioAssetId : '',
   };
   if (body.portalClientId !== undefined && body.portalClientId !== null) {
-    if (typeof body.portalClientId !== 'string') throw badRequest('portalClientId must be a string.');
+    if (typeof body.portalClientId !== 'string')
+      throw badRequest('portalClientId must be a string.');
     input.portalClientId = body.portalClientId;
   }
   if (body.portalProjectId !== undefined && body.portalProjectId !== null) {
-    if (typeof body.portalProjectId !== 'string') throw badRequest('portalProjectId must be a string.');
+    if (typeof body.portalProjectId !== 'string')
+      throw badRequest('portalProjectId must be a string.');
     input.portalProjectId = body.portalProjectId;
   }
   if (body.expiresIn !== undefined) {
@@ -492,11 +550,7 @@ function validateCreateRequestBody(raw: unknown): CreateUploadRequestRequest {
 }
 
 /* eslint-disable @typescript-eslint/no-non-null-assertion */
-async function route(
-  method: string,
-  segments: string[],
-  ctx: RouteContext,
-): Promise<Response> {
+async function route(method: string, segments: string[], ctx: RouteContext): Promise<Response> {
   const { request, deps, principal, requestId, url } = ctx;
   const db = deps.db;
   const bucket = deps.env.ASSETS;
@@ -509,14 +563,23 @@ async function route(
   // /api/v1/clients
   if (segments.length === 1 && segments[0] === 'clients') {
     if (method === 'GET') {
-      const page: Page<PortalClientView> = await listAuthorizedClients(db, principal, 'clients:read');
+      const page: Page<PortalClientView> = await listAuthorizedClients(
+        db,
+        principal,
+        'clients:read',
+      );
       return jsonResponse(page, 200);
     }
     throw notFound('Unknown API route.');
   }
 
   // /api/v1/clients/adopt
-  if (segments.length === 2 && segments[0] === 'clients' && segments[1] === 'adopt' && method === 'POST') {
+  if (
+    segments.length === 2 &&
+    segments[0] === 'clients' &&
+    segments[1] === 'adopt' &&
+    method === 'POST'
+  ) {
     const payload = await parseJsonBody(request);
     const body = requireObject(payload);
     const input = {
@@ -524,17 +587,31 @@ async function route(
       studioClientId: typeof body.studioClientId === 'string' ? body.studioClientId : '',
       name: typeof body.name === 'string' ? body.name : '',
     };
-    const result = await runIdempotent(db, {
-      principal,
-      clientId: `workspace:${input.workspaceId}`,
-      operation: 'clients.adopt',
-      payload,
-      rawKey: idempotencyKeyOf(request),
-    }, 201, async () => {
-      const adopted = await adoptClient(db, principal, input);
-      await audit(deps, principal, input.workspaceId, adopted.client.id, 'client.adopt', 'portal_client', adopted.client.id, requestId);
-      return adopted.client;
-    });
+    const result = await runIdempotent(
+      db,
+      {
+        principal,
+        clientId: `workspace:${input.workspaceId}`,
+        operation: 'clients.adopt',
+        payload,
+        rawKey: idempotencyKeyOf(request),
+      },
+      201,
+      async () => {
+        const adopted = await adoptClient(db, principal, input);
+        await audit(
+          deps,
+          principal,
+          input.workspaceId,
+          adopted.client.id,
+          'client.adopt',
+          'portal_client',
+          adopted.client.id,
+          requestId,
+        );
+        return adopted.client;
+      },
+    );
     return result;
   }
 
@@ -542,6 +619,16 @@ async function route(
   if (segments.length >= 3 && segments[0] === 'clients') {
     const clientId = segments[1]!;
     const sub = segments.slice(2);
+
+    if (sub[0] === 'calendar-packages' || sub[0] === 'calendar-templates') {
+      return handleCalendarApi(method, clientId, sub, ctx, {
+        jsonResponse,
+        errorToResponse,
+        parseJsonBody,
+        idempotencyKeyOf,
+        runIdempotent,
+      });
+    }
 
     // GET materials list
     if (sub.length === 1 && sub[0] === 'materials' && method === 'GET') {
@@ -565,17 +652,31 @@ async function route(
           studioProjectId: typeof body.studioProjectId === 'string' ? body.studioProjectId : '',
           name: typeof body.name === 'string' ? body.name : '',
         };
-        const result = await runIdempotent(db, {
-          principal,
-          clientId,
-          operation: 'projects.create',
-          payload,
-          rawKey: idempotencyKeyOf(request),
-        }, 201, async () => {
-          const registered = await registerProjectPointer(db, principal, clientId, input);
-          await audit(deps, principal, registered.project.workspaceId, clientId, 'project.created', 'portal_project', registered.project.id, requestId);
-          return registered.project;
-        });
+        const result = await runIdempotent(
+          db,
+          {
+            principal,
+            clientId,
+            operation: 'projects.create',
+            payload,
+            rawKey: idempotencyKeyOf(request),
+          },
+          201,
+          async () => {
+            const registered = await registerProjectPointer(db, principal, clientId, input);
+            await audit(
+              deps,
+              principal,
+              registered.project.workspaceId,
+              clientId,
+              'project.created',
+              'portal_project',
+              registered.project.id,
+              requestId,
+            );
+            return registered.project;
+          },
+        );
         return result;
       }
       throw notFound('Unknown API route.');
@@ -585,35 +686,69 @@ async function route(
     if (sub.length === 1 && sub[0] === 'uploads' && method === 'POST') {
       const payload = await parseJsonBody(request);
       const input = validateInitUploadBody(payload);
-      const result = await runIdempotent(db, {
-        principal,
-        clientId,
-        operation: 'uploads.init',
-        payload,
-        rawKey: idempotencyKeyOf(request),
-      }, 201, async () => {
-        const authorized = await authorizeClient(db, principal, clientId);
-        const session = await initUploadSession(db, principal, clientId, authorized.client.workspaceId, input);
-        await audit(deps, principal, authorized.client.workspaceId, clientId, 'upload.init', 'upload_session', session.uploadId, requestId);
-        return session;
-      });
+      const result = await runIdempotent(
+        db,
+        {
+          principal,
+          clientId,
+          operation: 'uploads.init',
+          payload,
+          rawKey: idempotencyKeyOf(request),
+        },
+        201,
+        async () => {
+          const authorized = await authorizeClient(db, principal, clientId);
+          const session = await initUploadSession(
+            db,
+            principal,
+            clientId,
+            authorized.client.workspaceId,
+            input,
+          );
+          await audit(
+            deps,
+            principal,
+            authorized.client.workspaceId,
+            clientId,
+            'upload.init',
+            'upload_session',
+            session.uploadId,
+            requestId,
+          );
+          return session;
+        },
+      );
       return result;
     }
 
     // POST deliveries create
     if (sub.length === 1 && sub[0] === 'deliveries' && method === 'POST') {
       const payload = await parseJsonBody(request);
-      const result = await runIdempotent(db, {
-        principal,
-        clientId,
-        operation: 'deliveries.create',
-        payload,
-        rawKey: idempotencyKeyOf(request),
-      }, 201, async () => {
-        const created = await createDelivery(db, principal, clientId, payload);
-        await audit(deps, principal, created.delivery.workspaceId, clientId, 'delivery.create', 'delivery_revision', created.delivery.id, requestId);
-        return created.delivery;
-      });
+      const result = await runIdempotent(
+        db,
+        {
+          principal,
+          clientId,
+          operation: 'deliveries.create',
+          payload,
+          rawKey: idempotencyKeyOf(request),
+        },
+        201,
+        async () => {
+          const created = await createDelivery(db, principal, clientId, payload);
+          await audit(
+            deps,
+            principal,
+            created.delivery.workspaceId,
+            clientId,
+            'delivery.create',
+            'delivery_revision',
+            created.delivery.id,
+            requestId,
+          );
+          return created.delivery;
+        },
+      );
       return result;
     }
 
@@ -631,17 +766,22 @@ async function route(
       }
       if (method === 'POST') {
         const payload = await parseJsonBody(request);
-        const result = await runIdempotent(db, {
-          principal,
-          clientId,
-          operation: 'posts.create',
-          payload,
-          rawKey: idempotencyKeyOf(request),
-        }, 201, async () => {
-          const post = await createPost(db, principal, clientId, payload);
-          await audit(deps, principal, null, clientId, 'post.create', 'post', post.id, requestId);
-          return post;
-        });
+        const result = await runIdempotent(
+          db,
+          {
+            principal,
+            clientId,
+            operation: 'posts.create',
+            payload,
+            rawKey: idempotencyKeyOf(request),
+          },
+          201,
+          async () => {
+            const post = await createPost(db, principal, clientId, payload);
+            await audit(deps, principal, null, clientId, 'post.create', 'post', post.id, requestId);
+            return post;
+          },
+        );
         return result;
       }
       throw notFound('Unknown API route.');
@@ -675,8 +815,21 @@ async function route(
           throw badRequest('origin does not match the portal approved origin.');
         }
       }
-      const minted = await mintAccessLink(deps, principal, clientId, { email, expiresInSeconds, origin });
-      await audit(deps, principal, minted.workspaceId, clientId, 'access-link.mint', 'membership', minted.membershipId, requestId);
+      const minted = await mintAccessLink(deps, principal, clientId, {
+        email,
+        expiresInSeconds,
+        origin,
+      });
+      await audit(
+        deps,
+        principal,
+        minted.workspaceId,
+        clientId,
+        'access-link.mint',
+        'membership',
+        minted.membershipId,
+        requestId,
+      );
       return jsonResponse(
         { url: minted.url, email: minted.email, expiresAt: minted.expiresAt, singleUse: true },
         201,
@@ -692,8 +845,23 @@ async function route(
       if (versionFromBody === undefined && request.headers.get('if-match') === null) {
         throw badRequest('version (body) or If-Match is required.');
       }
-      const state = await patchGrid(db, principal, clientId, { version: versionFromBody ?? 0, order }, request.headers.get('if-match'));
-      await audit(deps, principal, null, clientId, 'grid.reorder', 'client_grid', clientId, requestId);
+      const state = await patchGrid(
+        db,
+        principal,
+        clientId,
+        { version: versionFromBody ?? 0, order },
+        request.headers.get('if-match'),
+      );
+      await audit(
+        deps,
+        principal,
+        null,
+        clientId,
+        'grid.reorder',
+        'client_grid',
+        clientId,
+        requestId,
+      );
       return jsonResponse(state, 200);
     }
 
@@ -705,7 +873,11 @@ async function route(
   // 404'd every `GET /api/v1/materials/:id` (contracts.md §6 route).
   if (segments.length >= 2 && segments[0] === 'materials') {
     const materialId = segments[1]!;
-    if (segments.length === 3 && segments[2] === 'content' && (method === 'GET' || method === 'HEAD')) {
+    if (
+      segments.length === 3 &&
+      segments[2] === 'content' &&
+      (method === 'GET' || method === 'HEAD')
+    ) {
       const outcome = await serveMaterialContent(db, bucket, principal, materialId, request);
       if (!outcome.ok) throw notFound();
       return outcome.response;
@@ -741,13 +913,33 @@ async function route(
       // body may carry portalProjectId for material attribution.
       const completeBody = requireObject(await parseJsonBody(request));
       const attribution: CompleteUploadRequest | undefined =
-        completeBody.portalProjectId === undefined ? undefined : { portalProjectId: completeBody.portalProjectId as string };
+        completeBody.portalProjectId === undefined
+          ? undefined
+          : { portalProjectId: completeBody.portalProjectId as string };
       const completed = await completeUploadSession(db, bucket, principal, uploadId, attribution);
       if (completed.kind === 'material') {
-        await audit(deps, principal, null, completed.material.clientId, 'upload.complete', 'material', completed.material.id, requestId);
+        await audit(
+          deps,
+          principal,
+          null,
+          completed.material.clientId,
+          'upload.complete',
+          'material',
+          completed.material.id,
+          requestId,
+        );
         return jsonResponse(completed.material, completed.replayed ? 200 : 201);
       }
-      await audit(deps, principal, null, completed.output.deliveryId, 'upload.complete', 'delivery_output', completed.output.id, requestId);
+      await audit(
+        deps,
+        principal,
+        null,
+        completed.output.deliveryId,
+        'upload.complete',
+        'delivery_output',
+        completed.output.id,
+        requestId,
+      );
       return jsonResponse(
         {
           deliveryId: completed.deliveryId,
@@ -770,7 +962,16 @@ async function route(
     const deliveryId = segments[1]!;
     if (segments.length === 3 && segments[2] === 'complete' && method === 'POST') {
       const view = await completeDelivery(db, bucket, principal, deliveryId);
-      await audit(deps, principal, view.workspaceId, view.clientId, 'delivery.complete', 'delivery_revision', view.id, requestId);
+      await audit(
+        deps,
+        principal,
+        view.workspaceId,
+        view.clientId,
+        'delivery.complete',
+        'delivery_revision',
+        view.id,
+        requestId,
+      );
       return jsonResponse(view, 200);
     }
     if (
@@ -779,7 +980,14 @@ async function route(
       (method === 'GET' || method === 'HEAD')
     ) {
       const outputName = segments[3]!;
-      const outcome = await serveDeliveryOutput(db, bucket, principal, deliveryId, outputName, request);
+      const outcome = await serveDeliveryOutput(
+        db,
+        bucket,
+        principal,
+        deliveryId,
+        outputName,
+        request,
+      );
       if (!outcome.ok) throw notFound();
       return outcome.response;
     }
@@ -793,7 +1001,16 @@ async function route(
     const payload = requireObject(await parseJsonBody(request));
     const name = typeof payload.name === 'string' ? payload.name : '';
     const view = await renameProject(db, principal, segments[1]!, name);
-    await audit(deps, principal, view.workspaceId, view.portalClientId, 'project.renamed', 'portal_project', view.id, requestId);
+    await audit(
+      deps,
+      principal,
+      view.workspaceId,
+      view.portalClientId,
+      'project.renamed',
+      'portal_project',
+      view.id,
+      requestId,
+    );
     return jsonResponse(view, 200);
   }
 
@@ -810,17 +1027,31 @@ async function route(
     if (method === 'POST') {
       const payload = await parseJsonBody(request);
       const input = validateCreateRequestBody(payload);
-      const result = await runIdempotent(db, {
-        principal,
-        clientId: `project:${projectId}`,
-        operation: 'requests.create',
-        payload,
-        rawKey: idempotencyKeyOf(request),
-      }, 201, async () => {
-        const created = await createUploadRequest(db, principal, projectId, input);
-        await audit(deps, principal, created.workspaceId, created.request.portalClientId, 'request.created', 'upload_request', created.request.id, requestId);
-        return created.request;
-      });
+      const result = await runIdempotent(
+        db,
+        {
+          principal,
+          clientId: `project:${projectId}`,
+          operation: 'requests.create',
+          payload,
+          rawKey: idempotencyKeyOf(request),
+        },
+        201,
+        async () => {
+          const created = await createUploadRequest(db, principal, projectId, input);
+          await audit(
+            deps,
+            principal,
+            created.workspaceId,
+            created.request.portalClientId,
+            'request.created',
+            'upload_request',
+            created.request.id,
+            requestId,
+          );
+          return created.request;
+        },
+      );
       return result;
     }
     throw notFound('Unknown API route.');
@@ -843,7 +1074,16 @@ async function route(
       const payload = requireObject(await parseJsonBody(request));
       const reason = typeof payload.reason === 'string' ? payload.reason : undefined;
       const result = await closeUploadRequest(db, principal, reqId, reason);
-      await audit(deps, principal, result.workspaceId, result.request.portalClientId, 'request.closed', 'upload_request', result.request.id, requestId);
+      await audit(
+        deps,
+        principal,
+        result.workspaceId,
+        result.request.portalClientId,
+        'request.closed',
+        'upload_request',
+        result.request.id,
+        requestId,
+      );
       return jsonResponse(result.request, 200);
     }
     // POST /api/v1/requests/:id/link — mint/rotate the guest link. NOT
@@ -865,9 +1105,21 @@ async function route(
           throw badRequest('origin does not match the portal approved origin.');
         }
       }
-      const minted = await mintRequestLink(deps, principal, reqId, { expiresInSeconds, origin }, requestId);
+      const minted = await mintRequestLink(
+        deps,
+        principal,
+        reqId,
+        { expiresInSeconds, origin },
+        requestId,
+      );
       return jsonResponse(
-        { url: minted.url, requestId: minted.requestId, tokenId: minted.tokenId, expiresAt: minted.expiresAt, limits: minted.limits },
+        {
+          url: minted.url,
+          requestId: minted.requestId,
+          tokenId: minted.tokenId,
+          expiresAt: minted.expiresAt,
+          limits: minted.limits,
+        },
         201,
       );
     }
@@ -896,30 +1148,41 @@ async function route(
           throw badRequest('origin does not match the portal approved origin.');
         }
       }
-      const minted = await mintAssetUploadLink(deps, principal, {
-        studioProjectId: body.studioProjectId,
-        studioAssetId: body.studioAssetId,
-        ...(body.portalClientId !== undefined ? { portalClientId: body.portalClientId } : {}),
-        ...(body.portalProjectId !== undefined ? { portalProjectId: body.portalProjectId } : {}),
-        expiresInSeconds,
-        origin,
-      }, requestId);
+      const minted = await mintAssetUploadLink(
+        deps,
+        principal,
+        {
+          studioProjectId: body.studioProjectId,
+          studioAssetId: body.studioAssetId,
+          ...(body.portalClientId !== undefined ? { portalClientId: body.portalClientId } : {}),
+          ...(body.portalProjectId !== undefined ? { portalProjectId: body.portalProjectId } : {}),
+          expiresInSeconds,
+          origin,
+        },
+        requestId,
+      );
       return jsonResponse(minted.view, 201);
     }
     if (segments.length === 1 && method === 'GET') {
       const clientFilter = url.searchParams.get('client') ?? undefined;
       const assetFilter = url.searchParams.get('asset') ?? undefined;
-      const page = await listAssetUploadLinks(db, principal, {
-        ...(clientFilter !== undefined ? { portalClientId: clientFilter } : {}),
-        ...(assetFilter !== undefined ? { studioAssetId: assetFilter } : {}),
-      }, requestId);
+      const page = await listAssetUploadLinks(
+        db,
+        principal,
+        {
+          ...(clientFilter !== undefined ? { portalClientId: clientFilter } : {}),
+          ...(assetFilter !== undefined ? { studioAssetId: assetFilter } : {}),
+        },
+        requestId,
+      );
       return jsonResponse(page, 200);
     }
     // Exact-segment check BEFORE the :id routes (ids are UUIDs, but order
     // makes the reserved word unambiguous).
     if (segments.length === 2 && segments[1] === 'materials' && method === 'GET') {
       const asset = url.searchParams.get('asset');
-      if (asset === null || asset.length === 0) throw badRequest('asset query parameter is required.');
+      if (asset === null || asset.length === 0)
+        throw badRequest('asset query parameter is required.');
       const clientFilter = url.searchParams.get('client') ?? undefined;
       const page = await listMaterialsByAssetTarget(db, principal, asset, {
         ...(clientFilter !== undefined ? { portalClientId: clientFilter } : {}),
@@ -930,7 +1193,12 @@ async function route(
       const result = await getAssetUploadLink(db, principal, segments[1]!, requestId);
       return jsonResponse(result.link, 200);
     }
-    if (segments.length === 3 && segments[1] !== 'materials' && segments[2] === 'close' && method === 'POST') {
+    if (
+      segments.length === 3 &&
+      segments[1] !== 'materials' &&
+      segments[2] === 'close' &&
+      method === 'POST'
+    ) {
       const payload = requireObject(await parseJsonBody(request));
       const reason = typeof payload.reason === 'string' ? payload.reason : undefined;
       const result = await closeAssetUploadLink(db, principal, segments[1]!, reason, requestId);
@@ -942,18 +1210,38 @@ async function route(
   // /api/v1/posts/:id
   if (segments.length === 2 && segments[0] === 'posts' && method === 'PATCH') {
     const payload = await parseJsonBody(request);
-    const view = await updatePost(db, principal, segments[1]!, payload, request.headers.get('if-match'));
+    const view = await updatePost(
+      db,
+      principal,
+      segments[1]!,
+      payload,
+      request.headers.get('if-match'),
+    );
     await audit(deps, principal, null, view.clientId, 'post.update', 'post', view.id, requestId);
     return jsonResponse(view, 200);
   }
 
   // /api/v1/client-assets/:id/visibility
-  if (segments.length === 3 && segments[0] === 'client-assets' && segments[2] === 'visibility' && method === 'PATCH') {
+  if (
+    segments.length === 3 &&
+    segments[0] === 'client-assets' &&
+    segments[2] === 'visibility' &&
+    method === 'PATCH'
+  ) {
     requireAdmin(principal); // fail fast on role before resource resolution
     const payload = requireObject(await parseJsonBody(request));
     const visibility = requireVisibility(payload.visibility);
     const view = await setAssetVisibility(db, principal, segments[1]!, visibility);
-    await audit(deps, principal, null, view.clientId, 'asset.visibility', 'client_asset', view.id, requestId);
+    await audit(
+      deps,
+      principal,
+      null,
+      view.clientId,
+      'asset.visibility',
+      'client_asset',
+      view.id,
+      requestId,
+    );
     return jsonResponse(view, 200);
   }
 
@@ -990,6 +1278,18 @@ export async function handlePortalApiV1(request: Request, deps: RequestDeps): Pr
     const method = request.method;
     return await route(method, segments.slice(2), { request, deps, principal, requestId, url });
   } catch (error) {
-    return errorToResponse(error, requestId);
+    const response = errorToResponse(error, requestId);
+    const path = new URL(request.url).pathname.split('/').filter((segment) => segment.length > 0);
+    if (
+      path[0] === 'api' &&
+      path[1] === 'v1' &&
+      path[2] === 'clients' &&
+      path[3] &&
+      (path[4] === 'calendar-packages' || path[4] === 'calendar-templates')
+    ) {
+      response.headers.set('cache-control', 'private, no-store');
+      response.headers.set('vary', 'Cookie, X-Api-Key');
+    }
+    return response;
   }
 }

@@ -7,9 +7,11 @@
  * descarga (attachment), nunca ejecutados ni embebidos. */
 
 (() => {
+  const VIEW_LABELS = { gallery: 'Galería', documents: 'Documentos', files: 'Otros archivos', instagram: 'Instagram' };
+  const initialView = new URLSearchParams(location.search).get('view');
   const state = {
     catalog: null,
-    view: new URLSearchParams(location.search).get('view') === 'instagram' ? 'instagram' : 'gallery',
+    view: Object.hasOwn(VIEW_LABELS, initialView) ? initialView : initialView === 'other' ? 'files' : 'gallery',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -66,7 +68,7 @@
   }
 
   function emptyStatus() {
-    const node = el('p', { class: 'status-line', text: 'Sin revisiones selladas para los filtros actuales. Creá una con `vm asset snapshot`.' });
+    const node = el('p', { class: 'status-line', text: `Sin outputs en ${VIEW_LABELS[state.view]} para los filtros actuales. Cambiá de vista o filtros para ver otros materiales.` });
     node.dataset.kind = 'empty';
     return node;
   }
@@ -92,7 +94,10 @@
     for (const item of values) {
       select.append(el('option', { value: item.value, text: item.label }));
     }
-    if (previous && values.some((item) => item.value === previous)) select.value = previous;
+    if (previous) {
+      if (!values.some((item) => item.value === previous)) select.append(el('option', { value: previous, text: previous }));
+      select.value = previous;
+    }
   }
 
   function populateFilters(catalog) {
@@ -136,13 +141,24 @@
   // Presentation helpers
   // ------------------------------------------------------------------
 
-  const INLINE_IMAGE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
-  const INLINE_VIDEO = new Set(['video/mp4', 'video/webm']);
+  const INLINE_MEDIA = {
+    'image/png': 'image', 'image/jpeg': 'image', 'image/gif': 'image', 'image/webp': 'image', 'image/avif': 'image',
+    'video/mp4': 'video', 'video/webm': 'video',
+  };
+  const MARKDOWN_TYPES = { 'text/markdown': true, 'text/x-markdown': true };
 
   function previewKind(mediaType) {
-    if (INLINE_IMAGE.has(mediaType)) return 'image';
-    if (INLINE_VIDEO.has(mediaType)) return 'video';
-    return 'download';
+    return INLINE_MEDIA[mediaType] ?? 'download';
+  }
+
+  function outputView(output) {
+    if (previewKind(output.mediaType) !== 'download') return 'gallery';
+    return MARKDOWN_TYPES[output.mediaType.trim().toLowerCase()] === true ? 'documents' : 'files';
+  }
+
+  function markdownUrl(entry, output) {
+    const identity = [entry.projectId, entry.assetId, entry.revisionId, output.name].map(encodeURIComponent).join('/');
+    return `/api/markdown/${identity}`;
   }
 
   /** Default preview: thumbnail/preview inline primero, si no primer inline. */
@@ -198,9 +214,12 @@
         const view = el('a', { href: `/api/${output.servicePath}`, target: '_blank', rel: 'noopener noreferrer', text: 'ver' });
         actions.append(view, ' ');
       }
+      if (outputView(output) === 'documents') {
+        actions.append(el('a', { href: markdownUrl(entry, output), text: 'Leer documento' }), ' ');
+      }
       const download = el('a', { href: `/api/${output.servicePath}?download=1`, download: output.name, text: 'descargar' });
       actions.append(download);
-      const previewButton = el('button', { type: 'button', class: 'linklike', text: 'previsualizar' });
+      const previewButton = el('button', { type: 'button', class: 'linklike', text: 'seleccionar' });
       previewButton.addEventListener('click', () => onSelectOutput(output));
       const nameCell = el('th', { scope: 'row' }, [el('span', { text: `${output.name} ` }), previewButton]);
       const row = el('tr', {}, [
@@ -271,27 +290,34 @@
     ]);
   }
 
-  function entryCard(entry, assetRevisions) {
+  function entryCard(entry, assetRevisions, viewOutputs) {
     const backup = backupLabel(entry);
     const previewHost = el('div', { class: 'preview' });
-    const openLink = el('a', { class: 'action-primary', target: '_blank', rel: 'noopener noreferrer', text: 'Ampliar' });
-    const downloadLink = el('a', { class: 'action-secondary', text: 'Descargar' });
-    const select = el('select', { 'aria-label': 'Output a previsualizar (nombre declarado)' });
+    const formatLabel = el('span', { class: 'asset-kind' });
+    const openLink = el('a', { class: 'action-primary' });
+    const downloadLink = el('a', { class: 'action-secondary', text: 'Descargar original' });
+    const select = el('select', { 'aria-label': 'Output (nombre declarado)' });
     for (const output of entry.outputs) {
-      select.append(el('option', { value: output.name, text: output.name }));
+      select.append(el('option', { value: output.name, text: `${output.name} · ${output.mediaType}` }));
     }
-    const defaultOutput = defaultPreviewOutput(entry);
+    const defaultOutput = defaultPreviewOutput({ outputs: viewOutputs }) ?? viewOutputs[0];
     if (defaultOutput) select.value = defaultOutput.name;
+    let card;
 
     const showPreview = (output) => {
       if (output && typeof output.name === 'string') select.value = output.name;
       const chosen = entry.outputs.find((output) => output.name === select.value) ?? null;
-      previewHost.replaceChildren(previewNode(entry, chosen));
-      openLink.hidden = !chosen || previewKind(chosen.mediaType) === 'download';
+      const chosenView = chosen ? outputView(chosen) : 'files';
+      previewHost.hidden = chosenView !== 'gallery';
+      previewHost.replaceChildren(...(chosenView === 'gallery' ? [previewNode(entry, chosen)] : []));
+      if (card) card.classList.toggle('card-compact', chosenView !== 'gallery');
+      formatLabel.textContent = chosen ? chosen.mediaType : 'Archivo';
+      openLink.hidden = !chosen || chosenView === 'files';
       downloadLink.hidden = !chosen;
       if (chosen) {
-        openLink.href = `/api/${chosen.servicePath}`;
-        openLink.setAttribute('aria-label', `Ampliar ${entry.asset.title}: ${chosen.name}`);
+        openLink.textContent = chosenView === 'documents' ? 'Leer documento' : 'Ampliar';
+        openLink.href = chosenView === 'documents' ? markdownUrl(entry, chosen) : `/api/${chosen.servicePath}`;
+        openLink.setAttribute('aria-label', `${openLink.textContent} ${entry.asset.title}: ${chosen.name}`);
         downloadLink.href = `/api/${chosen.servicePath}?download=1`;
         downloadLink.download = chosen.name;
         downloadLink.setAttribute('aria-label', `Descargar ${entry.asset.title}: ${chosen.name}`);
@@ -312,15 +338,15 @@
 
     const clientsText = entry.clients.length > 0 ? entry.clients.map((client) => (client.name !== client.id ? `${client.id} — ${client.name}` : client.id)).join(', ') : 'sin clientes';
     const presetsText = entry.presets.length > 0 ? entry.presets.map((preset) => `${preset.presetId}@${preset.versionId} (${preset.name}, cliente ${preset.clientId})`).join(', ') : 'sin presets';
-    const videoOutput = entry.outputs.find((output) => previewKind(output.mediaType) === 'video');
+    const videoOutput = viewOutputs.find((output) => previewKind(output.mediaType) === 'video');
     const playButton = videoOutput ? el('button', { type: 'button', class: 'action-secondary', text: 'Ver video' }) : null;
     if (playButton) playButton.addEventListener('click', () => showPreview(videoOutput));
     const backupShort = { ok: 'Respaldado', warn: 'Por verificar', bad: 'Respaldo fallido', neutral: 'Local' }[backup.tone];
 
 
-    return el('article', { class: 'card', 'data-asset': entry.assetId, 'data-revision': entry.revisionId }, [
+    card = el('article', { class: `card${state.view === 'gallery' ? '' : ' card-compact'}`, 'data-asset': entry.assetId, 'data-revision': entry.revisionId }, [
       el('div', { class: 'card-topline' }, [
-        el('span', { class: 'asset-kind', text: { image: 'Imagen', video: 'Video', svg: 'SVG' }[entry.asset.kind] ?? 'Archivo' }),
+        formatLabel,
         el('span', { class: 'revision-label', text: `Versión ${entry.revisionId}` }),
       ]),
       previewHost,
@@ -353,16 +379,21 @@
         diffSection(entry, assetRevisions),
       ]),
     ]);
+    return card;
   }
 
   function setView(view) {
     state.view = view;
     document.body.dataset.view = view;
-    $('entries').hidden = view !== 'gallery';
+    $('entries').hidden = view === 'instagram';
     $('instagram-view').hidden = view !== 'instagram';
-    $('filters-panel').open = view === 'gallery';
-    $('view-gallery').setAttribute('aria-pressed', String(view === 'gallery'));
-    $('view-instagram').setAttribute('aria-pressed', String(view === 'instagram'));
+    $('filters-panel').open = view !== 'instagram';
+    for (const name of Object.keys(VIEW_LABELS)) {
+      $(`view-${name}`).setAttribute('aria-pressed', String(view === name));
+    }
+    const params = new URLSearchParams(currentQuery());
+    params.set('view', view);
+    history.replaceState(null, '', `/?${params.toString()}`);
     if (state.catalog) renderCatalog(state.catalog);
   }
 
@@ -453,7 +484,8 @@
       instagramView(catalog);
       return;
     }
-    if (catalog.entries.length === 0) {
+    const visibleEntries = catalog.entries.filter((entry) => entry.outputs.some((output) => outputView(output) === state.view));
+    if (visibleEntries.length === 0) {
       setStatus(emptyStatus());
       return;
     }
@@ -464,14 +496,18 @@
       if (!revisionsByAsset.has(key)) revisionsByAsset.set(key, []);
       revisionsByAsset.get(key).push(entry);
     }
-    for (const entry of catalog.entries) {
+    for (const entry of visibleEntries) {
       const key = `${entry.projectId}/${entry.assetId}`;
-      host.append(entryCard(entry, revisionsByAsset.get(key)));
+      const viewOutputs = entry.outputs.filter((output) => outputView(output) === state.view);
+      host.append(entryCard(entry, revisionsByAsset.get(key), viewOutputs));
     }
   }
 
   async function loadCatalog() {
     setStatus(loadingStatus());
+    const params = new URLSearchParams(currentQuery());
+    params.set('view', state.view);
+    history.replaceState(null, '', `/?${params.toString()}`);
     try {
       const catalog = await fetchEnvelope(`/api/catalog${currentQuery()}`);
       state.catalog = catalog;
@@ -493,8 +529,9 @@
       debounce = setTimeout(() => loadCatalog(), 250);
     });
     $('reload').addEventListener('click', () => loadCatalog());
-    $('view-gallery').addEventListener('click', () => setView('gallery'));
-    $('view-instagram').addEventListener('click', () => setView('instagram'));
+    for (const view of Object.keys(VIEW_LABELS)) {
+      $(`view-${view}`).addEventListener('click', () => setView(view));
+    }
   }
 
   const initial = new URLSearchParams(location.search);

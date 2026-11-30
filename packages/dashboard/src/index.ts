@@ -38,3 +38,5 @@ export { buildPublicCreatorBatchStatus } from './batch-status';
 export type { PublicCreatorBatchCapacityStatus, PublicCreatorBatchStatus, PublicCreatorBatchTargetStatus } from './batch-status';
 export { createByteResponse, createReviewPreviewHandler } from './review-preview';
 export type { ReviewPreviewConfig, ReviewPreviewFile, ReviewPreviewHandler, ReviewPreviewMediaType } from './review-preview';
+export { createClipsService, parseTranscriptParagraphs, truncateText } from './clips';
+export type { ClipLookup, ClipsService, ClipsServiceOptions, ResolvedMedia } from './clips';

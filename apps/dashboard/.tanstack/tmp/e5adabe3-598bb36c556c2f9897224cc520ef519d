@@ -1,0 +1,57 @@
+/**
+ * /publishing — vista agregada del estado de publicación por proyecto.
+ * Estado canónico: creator intents + statusCreator; pending nunca es published.
+ */
+import { useQuery } from '@tanstack/react-query';
+import { createFileRoute, Link } from '@tanstack/react-router';
+import { getDashboardState } from '../features/projects/data';
+import { PageShell } from '../features/shared/shell';
+
+const LABEL: Record<string, string> = {
+  draft: 'borrador', prepared: 'preparado', publishing: 'publicando…',
+  pending: 'pending', published: 'publicado ✓', failed: 'falló', uncertain: 'incierto',
+};
+
+function PublishingPage() {
+  const state = useQuery({ queryKey: ['state'], queryFn: () => getDashboardState() });
+  const clips = (state.data?.projects ?? []).flatMap((project) => project.clips.filter((clip) => clip.state !== 'draft'));
+
+  return (
+    <PageShell
+      stage={(
+        <div>
+          <h2 style={{ margin: '0 0 12px', fontSize: 15 }}>Publicación</h2>
+          {clips.length === 0 ? <div className="empty">Nada en cola: prepara un candidato desde su página.</div> : null}
+          {clips.map((clip) => (
+            <div key={clip.id} className="fb-item">
+              <Link to={"/projects/$projectId"}
+                params={{ projectId: clip.projectId }}
+                search={{ clip: clip.clipId }} style={{ color: 'var(--accent)' }}>
+                {clip.projectId}/{clip.clipId}
+              </Link>
+              {' — '}
+              {LABEL[clip.state] ?? clip.state}
+              {clip.review?.results.map((result) => (
+                result.url !== undefined ? <span key={result.accountId}> · <a href={result.url} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>{result.platform}</a></span> : null
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+      detail={(
+        <div>
+          <h2>Cómo funciona</h2>
+          <div className="sub">Estado canónico = creator intents + statusCreator.</div>
+          <div className="empty">
+            Preparar bloquea QA/digest; Confirmar envía UNA vez; pending requiere
+            Actualizar estado; incierto jamás se reintenta desde la UI.
+          </div>
+        </div>
+      )}
+    />
+  );
+}
+
+export const Route = createFileRoute('/publications')({
+  component: PublishingPage,
+});

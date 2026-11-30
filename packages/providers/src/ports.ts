@@ -152,6 +152,9 @@ export interface SocialPost {
   /** Public media URLs. */
   media: string[];
   scheduledFor?: string;
+  /** Explicit nonvideo mode; absence retains the legacy video payload. */
+  mediaKind?: 'text' | 'images' | 'thread';
+  twitter?: { threadItems: Array<{ content: string; mediaItems: Array<{ url: string; type: 'image' }> }> };
   tags?: string[];
   /** Explicit profile scope; omitted by legacy callers. */
   profileId?: string;

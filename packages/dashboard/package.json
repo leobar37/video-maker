@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@videomaker/schemas": "workspace:*",
-    "@videomaker/studio": "workspace:*"
+    "@videomaker/studio": "workspace:*",
+    "markdown-it": "15.0.2"
   }
 }

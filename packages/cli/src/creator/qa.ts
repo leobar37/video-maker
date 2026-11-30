@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { CreatorProbeSchema as ProbeSchema } from '@videomaker/schemas';
+import { CreatorProbeSchema as ProbeSchema, CreatorContentQaSchema, type CreatorContentQa } from '@videomaker/schemas';
 import { buildEbur128MeasureArgs, parseEbur128Summary } from '@videomaker/motion-remotion/loudness';
 import type { MediaCommandDeps } from '../pipeline/deps';
 import { FileSpendLedger, openAttempts, spendLedgerPath } from '../pipeline/spend-ledger';
 import { approvalDigest, loadProject, localPath, QaSchema, readJson, sha256, writeJson, type Draft, type Preset, type MediaQa } from './model';
+import { checkContentQa, contentPolicyProblems, measureContent } from './content';
 
 export function mediaPolicyProblems(qa: MediaQa, preset: Preset): string[] {
   const { editing, publishing } = preset;
@@ -57,7 +58,7 @@ export async function measureMedia(project: string, draft: Draft, preset: Preset
 }
 export async function runCreatorQa(project: string, deps: MediaCommandDeps) {
   const { draft, preset } = await loadProject(project);
-  const qa = await measureMedia(project, draft, preset, deps);
+  const qa = draft.mediaKind ? await measureContent(project, draft, preset) : await measureMedia(project, draft, preset, deps);
   await writeJson(project, 'qa/creator-media.json', qa);
   return qa;
 }
@@ -68,26 +69,36 @@ export async function planPublication(project: string, spendCap: unknown) {
   const loaded = await loadProject(project);
   const { manifest, preset, draft } = loaded;
   if (typeof spendCap !== 'number' || !Number.isFinite(spendCap) || spendCap < 0) blockers.push('Supply explicit --spend-cap 0 (no paid generation is performed)');
+  blockers.push(...contentPolicyProblems(draft, preset));
   if (!draft.title.trim()) blockers.push('Fill publication/draft.json title with original text');
   const platforms = preset.publishing.targets.map((target) => target.platform);
   for (const platform of Object.keys(draft.platformContent)) if (!platforms.some((item) => item === platform)) blockers.push(`Remove unused platformContent.${platform}; it is not a selected target`);
+  for (const platform of Object.keys(draft.platformTitles ?? {})) if (!platforms.some((item) => item === platform)) blockers.push(`Remove unused platformTitles.${platform}; it is not a selected target`);
   for (const target of preset.publishing.targets) {
     const text = draft.platformContent[target.platform] || draft.content;
     if (!text.trim()) blockers.push(`Fill original content or platformContent.${target.platform}`);
     const maxText = target.constraints?.maxTextCharacters;
     const maxTitle = target.constraints?.maxTitleCharacters;
     if (maxText !== undefined && Array.from(text).length > maxText) blockers.push(`${target.platform}: text exceeds ${maxText} characters`);
-    if (maxTitle !== undefined && Array.from(draft.title).length > maxTitle) blockers.push(`${target.platform}: title exceeds ${maxTitle} characters`);
+    if (maxTitle !== undefined && Array.from(draft.platformTitles?.[target.platform] ?? draft.title).length > maxTitle) blockers.push(`${target.platform}: title exceeds ${maxTitle} characters`);
     if ((text.match(/#[\p{L}\p{N}_]+/gu) ?? []).length > preset.publishing.maxHashtags) blockers.push(`${target.platform}: use no more than ${preset.publishing.maxHashtags} hashtags`);
   }
   if (draft.syntheticMedia === null) blockers.push('Set syntheticMedia explicitly to true or false');
   let digest: string | undefined;
-  let media: { videoSha256: string; coverSha256: string } | undefined;
+  let media: { videoSha256?: string; coverSha256?: string; contentQa?: CreatorContentQa } | undefined;
   try {
-    media = { videoSha256: sha256(await readFile(await localPath(project, draft.video))), coverSha256: sha256(await readFile(await localPath(project, draft.cover))) };
-    digest = approvalDigest(manifest, preset, draft, media.videoSha256, media.coverSha256);
-  } catch (error) { blockers.push(`Select safe existing video and cover paths: ${error instanceof Error ? error.message : 'invalid media'}`); }
-  try {
+    if (draft.mediaKind) {
+      const contentQa = CreatorContentQaSchema.parse(await readJson(project, 'qa/creator-media.json'));
+      await checkContentQa(project, draft, preset, contentQa);
+      media = { contentQa };
+      const { approval: _approval, ...content } = draft;
+      digest = sha256(JSON.stringify({ project: manifest, content, payloadSha256: contentQa.payloadSha256, publishing: preset.publishing }));
+    } else {
+      media = { videoSha256: sha256(await readFile(await localPath(project, draft.video))), coverSha256: sha256(await readFile(await localPath(project, draft.cover))) };
+      digest = approvalDigest(manifest, preset, draft, media.videoSha256!, media.coverSha256!);
+    }
+  } catch (error) { blockers.push(`Select safe unchanged media and run creator-qa: ${error instanceof Error ? error.message : 'invalid media'}`); }
+  if (!draft.mediaKind) try {
     const qa = QaSchema.parse(await readJson(project, 'qa/creator-media.json'));
     blockers.push(...mediaPolicyProblems(qa, preset));
     if (!media || qa.videoSha256 !== media.videoSha256 || qa.coverSha256 !== media.coverSha256) blockers.push('QA hash mismatch: run creator-qa on current media');

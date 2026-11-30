@@ -43,6 +43,7 @@ import {
 import type { StudioContext, StudioStorage } from '@videomaker/studio';
 import { buildPublicCreatorBatchStatus } from './batch-status';
 import { createByteResponse, createReviewPreviewHandler, type ReviewPreviewConfig } from './review-preview';
+import { isMarkdownMediaType, MARKDOWN_CSP, MAX_MARKDOWN_BYTES, renderMarkdownDocument } from './markdown';
 
 // ---------------------------------------------------------------------------
 // Error → HTTP mapping (stable public codes, redacted details)
@@ -81,8 +82,10 @@ const UI_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 /** API JSON is never a document. */
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
-/** Sealed files: opaque even when navigated directly (subresources ignore it). */
+/** Attachments and non-video files never become executable documents. */
 const FILE_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox";
+/** Native video pages fetch their own URL with CORS; preserve origin, never scripts. */
+const INLINE_VIDEO_FILE_CSP = "default-src 'none'; media-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox allow-same-origin";
 
 // ---------------------------------------------------------------------------
 // Media disposition policy (single gallery for image/SVG/video, no per-brand code)
@@ -413,12 +416,58 @@ export function createDashboardApp(options: DashboardAppOptions): DashboardApp {
     const forceDownload = new URL(request.url).searchParams.get('download') === '1';
     const disposition = forceDownload ? 'attachment' : sealed.disposition;
     const charset = charsetFor(sealed.mediaType);
+    const directVideo = disposition === 'inline' && (sealed.mediaType === 'video/mp4' || sealed.mediaType === 'video/webm');
     return createByteResponse(request, sealed.bytes, {
       'content-type': charset === null ? sealed.mediaType : `${sealed.mediaType}; charset=${charset}`,
       'content-disposition': `${disposition}; filename="${sealed.filename}"; filename*=UTF-8''${encodeURIComponent(sealed.filename)}`,
-      'content-security-policy': FILE_CSP,
+      'content-security-policy': directVideo ? INLINE_VIDEO_FILE_CSP : FILE_CSP,
       ...BASE_SECURITY_HEADERS,
     }, sealed.mediaType.startsWith('video/'));
+  };
+
+  const markdownResponse = async (request: Request, segments: string[]): Promise<Response> => {
+    const outputRequest: SealedOutputRequest = {
+      projectId: String(segments[2]),
+      assetId: String(segments[3]),
+      revisionId: String(segments[4]),
+      outputName: String(segments[5]),
+    };
+    assertOutputName(outputRequest.outputName);
+    const manifest = await loadSealedManifest(studio, outputRequest);
+    const output = manifest.outputs.find((candidate) => candidate.name === outputRequest.outputName);
+    if (output === undefined) fail('NOT_FOUND', 'El nombre pedido no es un output declarado de la revisión.');
+    const file = manifest.files.find((candidate) => candidate.path === output.path);
+    if (file === undefined) fail('NOT_FOUND', 'El manifest no contiene el archivo del output declarado.');
+    if (!isMarkdownMediaType(file.mediaType)) fail('INVALID_INPUT', 'El lector solo admite outputs Markdown sellados.');
+    // Reject oversized documents before loading bytes from disk/private storage.
+    if (file.bytes > MAX_MARKDOWN_BYTES) {
+      return new Response(`${JSON.stringify({ schemaVersion: 1, ok: false, error: { code: 'INVALID_INPUT', message: 'Documento demasiado grande para el lector; descarga el original.', details: { maxBytes: MAX_MARKDOWN_BYTES } } })}\n`, {
+        status: 413,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'content-security-policy': API_CSP, ...BASE_SECURITY_HEADERS },
+      });
+    }
+    const sealed = await resolveSealedOutput(studio, options.storage, outputRequest);
+    // Recheck after resolution: a changed manifest must not bypass reader policy.
+    if (!isMarkdownMediaType(sealed.mediaType) || sealed.bytes.length > MAX_MARKDOWN_BYTES) {
+      fail('INVALID_INPUT', 'El output resuelto no cumple la política del lector Markdown.');
+    }
+    let source: string;
+    try {
+      source = new TextDecoder('utf-8', { fatal: true }).decode(sealed.bytes);
+    } catch {
+      fail('INVALID_INPUT', 'El documento no es Markdown UTF-8 válido; descarga el original.');
+    }
+    const html = renderMarkdownDocument(source, {
+      ...outputRequest,
+      title: manifest.assetSnapshot.title,
+      filename: sealed.filename,
+      mediaType: sealed.mediaType,
+    });
+    return createByteResponse(request, new TextEncoder().encode(html), {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': MARKDOWN_CSP,
+      ...BASE_SECURITY_HEADERS,
+    });
   };
 
   const handle = async (request: Request): Promise<Response> => {
@@ -503,6 +552,9 @@ export function createDashboardApp(options: DashboardAppOptions): DashboardApp {
       }
       if (segments[0] === 'api' && segments[1] === 'files' && segments.length === 6) {
         return await sealedFileResponse(request, segments);
+      }
+      if (segments[0] === 'api' && segments[1] === 'markdown' && segments.length === 6) {
+        return await markdownResponse(request, segments);
       }
       return envelopeError(fail('NOT_FOUND', 'Ruta desconocida del dashboard (solo lectura).', { path: url.pathname.slice(0, 80) }));
     } catch (error) {

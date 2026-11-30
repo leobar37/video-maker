@@ -36,7 +36,8 @@ export async function localPath(project: string, relative: string, allowMissing 
   return path;
 }
 export async function readJson(project: string, relative: string): Promise<unknown> {
-  return JSON.parse(await readFile(await localPath(project, relative), 'utf8'));
+  const bytes = await readFile(await localPath(project, relative));
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 export async function writeJson(project: string, relative: string, value: unknown): Promise<void> {
   const path = await localPath(project, relative, true);

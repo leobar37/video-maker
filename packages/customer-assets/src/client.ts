@@ -13,6 +13,18 @@
  */
 
 import type {
+  CalendarPackageSummary,
+  CalendarPackageResource,
+  CreateCalendarPackageRequest,
+  ApplyCalendarPackageActionRequest,
+  CalendarPackageHistoryView,
+  CalendarPackageReport,
+  CalendarTemplateRecord,
+  CalendarTemplateWriteRequest,
+  CalendarTemplatePackageRequest,
+} from './calendar-api-contracts';
+
+import type {
   AccessLinkView,
   AdoptClientRequest,
   ApiError,
@@ -104,6 +116,7 @@ export class CustomerAssetsClient {
 
   constructor(options: CustomerAssetsClientOptions) {
     const parsed = new URL(options.baseUrl);
+    if (parsed.username || parsed.password) throw new Error('baseUrl must not contain credentials');
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       throw new Error('baseUrl must be an http(s) origin');
     }
@@ -152,12 +165,11 @@ export class CustomerAssetsClient {
     if (init.range) {
       const { start, end, suffix } = init.range;
       if (suffix !== undefined) headers.set('range', `bytes=-${suffix}`);
-      else if (start !== undefined && end !== undefined) headers.set('range', `bytes=${start}-${end}`);
+      else if (start !== undefined && end !== undefined)
+        headers.set('range', `bytes=${start}-${end}`);
       else if (start !== undefined) headers.set('range', `bytes=${start}-`);
     }
-    const body =
-      init.rawBody ??
-      (init.body === undefined ? undefined : JSON.stringify(init.body));
+    const body = init.rawBody ?? (init.body === undefined ? undefined : JSON.stringify(init.body));
     const response = await this.fetchImpl(url, {
       method,
       headers,
@@ -190,73 +202,205 @@ export class CustomerAssetsClient {
   /* clients -------------------------------------------------------------- */
 
   async listClients(options: ListOptions = {}): Promise<Page<PortalClientView>> {
-    return (await this.request('GET', '/api/v1/clients', {
-      query: { cursor: options.cursor ?? undefined, limit: options.limit },
-    })).json() as Promise<Page<PortalClientView>>;
+    return (
+      await this.request('GET', '/api/v1/clients', {
+        query: { cursor: options.cursor ?? undefined, limit: options.limit },
+      })
+    ).json() as Promise<Page<PortalClientView>>;
   }
 
   /** Integrator-only client projection (workspace grant + clients:write). */
-  async adoptClient(request: AdoptClientRequest, idempotencyKey?: string): Promise<PortalClientView> {
-    return (await this.request('POST', '/api/v1/clients/adopt', {
-      body: request,
-      idempotencyKey,
-    })).json() as Promise<PortalClientView>;
+  async adoptClient(
+    request: AdoptClientRequest,
+    idempotencyKey?: string,
+  ): Promise<PortalClientView> {
+    return (
+      await this.request('POST', '/api/v1/clients/adopt', {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<PortalClientView>;
+  }
+
+  /* calendar packages ---------------------------------------------------- */
+
+  private calendarPath(clientId: string, packageId?: string): string {
+    for (const segment of [clientId, ...(packageId === undefined ? [] : [packageId])]) {
+      if (!segment || segment === '.' || segment === '..')
+        throw new Error('Invalid calendar path segment');
+    }
+    return `/api/v1/clients/${encodeURIComponent(clientId)}/calendar-packages${packageId === undefined ? '' : `/${encodeURIComponent(packageId)}`}`;
+  }
+
+  async listCalendarPackages(clientId: string): Promise<Page<CalendarPackageSummary>> {
+    return (await this.request('GET', this.calendarPath(clientId))).json();
+  }
+
+  async createCalendarPackage(
+    clientId: string,
+    input: CreateCalendarPackageRequest,
+    idempotencyKey: string,
+  ): Promise<CalendarPackageResource> {
+    if (!idempotencyKey.trim()) throw new Error('Idempotency key is required');
+    return (
+      await this.request('POST', this.calendarPath(clientId), { body: input, idempotencyKey })
+    ).json();
+  }
+
+  async getCalendarPackage(clientId: string, packageId: string): Promise<CalendarPackageResource> {
+    return (await this.request('GET', this.calendarPath(clientId, packageId))).json();
+  }
+
+  async applyCalendarPackageAction(
+    clientId: string,
+    packageId: string,
+    input: ApplyCalendarPackageActionRequest,
+    idempotencyKey: string,
+  ): Promise<CalendarPackageResource> {
+    if (!idempotencyKey.trim()) throw new Error('Idempotency key is required');
+    return (
+      await this.request('POST', `${this.calendarPath(clientId, packageId)}/actions`, {
+        body: input,
+        idempotencyKey,
+      })
+    ).json();
+  }
+
+  async getCalendarPackageHistory(
+    clientId: string,
+    packageId: string,
+  ): Promise<CalendarPackageHistoryView> {
+    return (await this.request('GET', `${this.calendarPath(clientId, packageId)}/history`)).json();
+  }
+
+  async getCalendarPackageReport(
+    clientId: string,
+    packageId: string,
+  ): Promise<CalendarPackageReport> {
+    return (await this.request('GET', `${this.calendarPath(clientId, packageId)}/report`)).json();
+  }
+
+  async listCalendarTemplates(clientId: string): Promise<Page<CalendarTemplateRecord>> {
+    return (
+      await this.request(
+        'GET',
+        this.calendarPath(clientId).replace(/calendar-packages$/, 'calendar-templates'),
+      )
+    ).json();
+  }
+
+  async saveCalendarTemplate(
+    clientId: string,
+    input: CalendarTemplateWriteRequest,
+    idempotencyKey: string,
+  ): Promise<CalendarTemplateRecord> {
+    if (!idempotencyKey.trim()) throw new Error('Idempotency key is required');
+    return (
+      await this.request(
+        'POST',
+        this.calendarPath(clientId).replace(/calendar-packages$/, 'calendar-templates'),
+        { body: input, idempotencyKey },
+      )
+    ).json();
+  }
+
+  async createCalendarPackageFromTemplate(
+    clientId: string,
+    input: CalendarTemplatePackageRequest,
+    idempotencyKey: string,
+  ): Promise<CalendarPackageResource> {
+    if (!idempotencyKey.trim()) throw new Error('Idempotency key is required');
+    return (
+      await this.request('POST', `${this.calendarPath(clientId)}/from-template`, {
+        body: input,
+        idempotencyKey,
+      })
+    ).json();
   }
 
   /* projects (P-101, R-1) -------------------------------------------------- */
 
   /** Lists a client's project pointers (admin + members of that client). */
-  async listProjects(clientId: string, options: ListOptions = {}): Promise<Page<PortalProjectView>> {
-    return (await this.request(
-      'GET',
-      `/api/v1/clients/${encodeURIComponent(clientId)}/projects`,
-      { query: { cursor: options.cursor ?? undefined, limit: options.limit } },
-    )).json() as Promise<Page<PortalProjectView>>;
+  async listProjects(
+    clientId: string,
+    options: ListOptions = {},
+  ): Promise<Page<PortalProjectView>> {
+    return (
+      await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/projects`, {
+        query: { cursor: options.cursor ?? undefined, limit: options.limit },
+      })
+    ).json() as Promise<Page<PortalProjectView>>;
   }
 
   /** Admin-human-only projection of an existing Studio project. */
-  async createProject(clientId: string, request: CreateProjectRequest, idempotencyKey?: string): Promise<PortalProjectView> {
-    return (await this.request(
-      'POST',
-      `/api/v1/clients/${encodeURIComponent(clientId)}/projects`,
-      { body: request, idempotencyKey },
-    )).json() as Promise<PortalProjectView>;
+  async createProject(
+    clientId: string,
+    request: CreateProjectRequest,
+    idempotencyKey?: string,
+  ): Promise<PortalProjectView> {
+    return (
+      await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/projects`, {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<PortalProjectView>;
   }
 
   /** Admin-human-only display-title rename. */
-  async renameProject(projectId: string, request: RenameProjectRequest): Promise<PortalProjectView> {
-    return (await this.request('PATCH', `/api/v1/projects/${encodeURIComponent(projectId)}`, {
-      body: request,
-    })).json() as Promise<PortalProjectView>;
+  async renameProject(
+    projectId: string,
+    request: RenameProjectRequest,
+  ): Promise<PortalProjectView> {
+    return (
+      await this.request('PATCH', `/api/v1/projects/${encodeURIComponent(projectId)}`, {
+        body: request,
+      })
+    ).json() as Promise<PortalProjectView>;
   }
 
   /* materials ------------------------------------------------------------ */
 
   async listMaterials(clientId: string, options: ListOptions = {}): Promise<Page<MaterialView>> {
-    return (await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/materials`, {
-      query: { cursor: options.cursor ?? undefined, limit: options.limit },
-    })).json() as Promise<Page<MaterialView>>;
+    return (
+      await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/materials`, {
+        query: { cursor: options.cursor ?? undefined, limit: options.limit },
+      })
+    ).json() as Promise<Page<MaterialView>>;
   }
 
   async getMaterial(materialId: string): Promise<MaterialView> {
-    return (await this.request('GET', `/api/v1/materials/${encodeURIComponent(materialId)}`))
-      .json() as Promise<MaterialView>;
+    return (
+      await this.request('GET', `/api/v1/materials/${encodeURIComponent(materialId)}`)
+    ).json() as Promise<MaterialView>;
   }
 
   /** Raw content stream (Range/HEAD supported by the server). */
-  async getMaterialContent(materialId: string, options: ContentOptions & { head?: boolean } = {}): Promise<Response> {
-    return this.request(options.head ? 'HEAD' : 'GET', `/api/v1/materials/${encodeURIComponent(materialId)}/content`, {
-      range: options.range,
-    });
+  async getMaterialContent(
+    materialId: string,
+    options: ContentOptions & { head?: boolean } = {},
+  ): Promise<Response> {
+    return this.request(
+      options.head ? 'HEAD' : 'GET',
+      `/api/v1/materials/${encodeURIComponent(materialId)}/content`,
+      {
+        range: options.range,
+      },
+    );
   }
 
   /* uploads (materials and delivery outputs share the protocol) ---------- */
 
-  async initUpload(clientId: string, request: InitUploadRequest, idempotencyKey?: string): Promise<UploadSessionView> {
-    return (await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/uploads`, {
-      body: request,
-      idempotencyKey,
-    })).json() as Promise<UploadSessionView>;
+  async initUpload(
+    clientId: string,
+    request: InitUploadRequest,
+    idempotencyKey?: string,
+  ): Promise<UploadSessionView> {
+    return (
+      await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/uploads`, {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<UploadSessionView>;
   }
 
   async putUploadContent(
@@ -264,15 +408,18 @@ export class CustomerAssetsClient {
     body: BodyInit,
     options: { contentType?: string } = {},
   ): Promise<PutUploadResult> {
-    return (await this.request('PUT', `/api/v1/uploads/${encodeURIComponent(uploadId)}/content`, {
-      rawBody: body,
-      contentType: options.contentType,
-    })).json() as Promise<PutUploadResult>;
+    return (
+      await this.request('PUT', `/api/v1/uploads/${encodeURIComponent(uploadId)}/content`, {
+        rawBody: body,
+        contentType: options.contentType,
+      })
+    ).json() as Promise<PutUploadResult>;
   }
 
   async completeUpload(uploadId: string): Promise<MaterialView> {
-    return (await this.request('POST', `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {}))
-      .json() as Promise<MaterialView>;
+    return (
+      await this.request('POST', `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`, {})
+    ).json() as Promise<MaterialView>;
   }
 
   /* deliveries and assets ------------------------------------------------ */
@@ -282,20 +429,28 @@ export class CustomerAssetsClient {
     request: CreateDeliveryRequest,
     idempotencyKey?: string,
   ): Promise<DeliveryView> {
-    return (await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/deliveries`, {
-      body: request,
-      idempotencyKey,
-    })).json() as Promise<DeliveryView>;
+    return (
+      await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/deliveries`, {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<DeliveryView>;
   }
 
   async completeDelivery(deliveryId: string): Promise<DeliveryView> {
-    return (await this.request('POST', `/api/v1/deliveries/${encodeURIComponent(deliveryId)}/complete`, {}))
-      .json() as Promise<DeliveryView>;
+    return (
+      await this.request(
+        'POST',
+        `/api/v1/deliveries/${encodeURIComponent(deliveryId)}/complete`,
+        {},
+      )
+    ).json() as Promise<DeliveryView>;
   }
 
   async listAssets(clientId: string): Promise<Page<AssetView>> {
-    return (await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/assets`))
-      .json() as Promise<Page<AssetView>>;
+    return (
+      await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/assets`)
+    ).json() as Promise<Page<AssetView>>;
   }
 
   async getDeliveryOutput(
@@ -313,22 +468,35 @@ export class CustomerAssetsClient {
   /* posts and grid (admin-only writes) ----------------------------------- */
 
   async listPosts(clientId: string): Promise<Page<PostView>> {
-    return (await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/posts`))
-      .json() as Promise<Page<PostView>>;
+    return (
+      await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/posts`)
+    ).json() as Promise<Page<PostView>>;
   }
 
-  async createPost(clientId: string, request: CreatePostRequest, idempotencyKey?: string): Promise<PostView> {
-    return (await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/posts`, {
-      body: request,
-      idempotencyKey,
-    })).json() as Promise<PostView>;
+  async createPost(
+    clientId: string,
+    request: CreatePostRequest,
+    idempotencyKey?: string,
+  ): Promise<PostView> {
+    return (
+      await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/posts`, {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<PostView>;
   }
 
-  async patchPost(postId: string, patch: UpdatePostRequest, ifMatchVersion?: number): Promise<PostView> {
-    return (await this.request('PATCH', `/api/v1/posts/${encodeURIComponent(postId)}`, {
-      body: patch,
-      ifMatch: ifMatchVersion === undefined ? undefined : `"${ifMatchVersion}"`,
-    })).json() as Promise<PostView>;
+  async patchPost(
+    postId: string,
+    patch: UpdatePostRequest,
+    ifMatchVersion?: number,
+  ): Promise<PostView> {
+    return (
+      await this.request('PATCH', `/api/v1/posts/${encodeURIComponent(postId)}`, {
+        body: patch,
+        ifMatch: ifMatchVersion === undefined ? undefined : `"${ifMatchVersion}"`,
+      })
+    ).json() as Promise<PostView>;
   }
 
   async patchGrid(
@@ -337,16 +505,22 @@ export class CustomerAssetsClient {
     options: { ifMatchInsteadOfBodyVersion?: boolean } = {},
   ): Promise<GridState> {
     const bodyVersion = options.ifMatchInsteadOfBodyVersion ? undefined : request.version;
-    return (await this.request('PATCH', `/api/v1/clients/${encodeURIComponent(clientId)}/grid`, {
-      body: { order: request.order, ...(bodyVersion === undefined ? {} : { version: bodyVersion }) },
-      ifMatch: options.ifMatchInsteadOfBodyVersion ? `"${request.version}"` : undefined,
-    })).json() as Promise<GridState>;
+    return (
+      await this.request('PATCH', `/api/v1/clients/${encodeURIComponent(clientId)}/grid`, {
+        body: {
+          order: request.order,
+          ...(bodyVersion === undefined ? {} : { version: bodyVersion }),
+        },
+        ifMatch: options.ifMatchInsteadOfBodyVersion ? `"${request.version}"` : undefined,
+      })
+    ).json() as Promise<GridState>;
   }
 
   /** GET grid — admin-only read of the current version + ordered posts. */
   async getGrid(clientId: string): Promise<GridState> {
-    return (await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/grid`))
-      .json() as Promise<GridState>;
+    return (
+      await this.request('GET', `/api/v1/clients/${encodeURIComponent(clientId)}/grid`)
+    ).json() as Promise<GridState>;
   }
 
   /* access-link minting (admin human / agent with access:write) ------------ */
@@ -358,32 +532,44 @@ export class CustomerAssetsClient {
    * Deliberately NOT idempotency-keyed: every call mints a fresh link.
    */
   async mintAccessLink(clientId: string, request: MintAccessLinkRequest): Promise<AccessLinkView> {
-    return (await this.request(
-      'POST',
-      `/api/v1/clients/${encodeURIComponent(clientId)}/access-links`,
-      { body: request },
-    )).json() as Promise<AccessLinkView>;
+    return (
+      await this.request('POST', `/api/v1/clients/${encodeURIComponent(clientId)}/access-links`, {
+        body: request,
+      })
+    ).json() as Promise<AccessLinkView>;
   }
 
   async setAssetVisibility(assetId: string, request: SetVisibilityRequest): Promise<AssetView> {
-    return (await this.request('PATCH', `/api/v1/client-assets/${encodeURIComponent(assetId)}/visibility`, {
-      body: request,
-    })).json() as Promise<AssetView>;
+    return (
+      await this.request(
+        'PATCH',
+        `/api/v1/client-assets/${encodeURIComponent(assetId)}/visibility`,
+        {
+          body: request,
+        },
+      )
+    ).json() as Promise<AssetView>;
   }
 
   /* upload requests (P-102, R-2; admin human / agent requests:*) ---------- */
 
   /** Lists a project's upload requests (admin, client members, requests:read). */
-  async listRequests(projectId: string, options: ListOptions = {}): Promise<Page<UploadRequestView>> {
-    return (await this.request('GET', `/api/v1/projects/${encodeURIComponent(projectId)}/requests`, {
-      query: { cursor: options.cursor ?? undefined, limit: options.limit },
-    })).json() as Promise<Page<UploadRequestView>>;
+  async listRequests(
+    projectId: string,
+    options: ListOptions = {},
+  ): Promise<Page<UploadRequestView>> {
+    return (
+      await this.request('GET', `/api/v1/projects/${encodeURIComponent(projectId)}/requests`, {
+        query: { cursor: options.cursor ?? undefined, limit: options.limit },
+      })
+    ).json() as Promise<Page<UploadRequestView>>;
   }
 
   /** Gets one request (admin, client members, requests:read). */
   async getRequest(requestId: string): Promise<UploadRequestView> {
-    return (await this.request('GET', `/api/v1/requests/${encodeURIComponent(requestId)}`))
-      .json() as Promise<UploadRequestView>;
+    return (
+      await this.request('GET', `/api/v1/requests/${encodeURIComponent(requestId)}`)
+    ).json() as Promise<UploadRequestView>;
   }
 
   /** Creates a request (admin human or agent with requests:write). */
@@ -392,10 +578,12 @@ export class CustomerAssetsClient {
     request: CreateUploadRequestRequest,
     idempotencyKey?: string,
   ): Promise<UploadRequestView> {
-    return (await this.request('POST', `/api/v1/projects/${encodeURIComponent(projectId)}/requests`, {
-      body: request,
-      idempotencyKey,
-    })).json() as Promise<UploadRequestView>;
+    return (
+      await this.request('POST', `/api/v1/projects/${encodeURIComponent(projectId)}/requests`, {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<UploadRequestView>;
   }
 
   /**
@@ -404,24 +592,39 @@ export class CustomerAssetsClient {
    * never logged or persisted. Deliberately NOT idempotency-keyed, exactly
    * like mintAccessLink.
    */
-  async mintRequestLink(requestId: string, request: MintRequestLinkRequest): Promise<UploadRequestLinkView> {
-    return (await this.request('POST', `/api/v1/requests/${encodeURIComponent(requestId)}/link`, {
-      body: request,
-    })).json() as Promise<UploadRequestLinkView>;
+  async mintRequestLink(
+    requestId: string,
+    request: MintRequestLinkRequest,
+  ): Promise<UploadRequestLinkView> {
+    return (
+      await this.request('POST', `/api/v1/requests/${encodeURIComponent(requestId)}/link`, {
+        body: request,
+      })
+    ).json() as Promise<UploadRequestLinkView>;
   }
 
   /** Closes a request early (admin human or requests:write); 409 when ended. */
-  async closeRequest(requestId: string, request?: CloseUploadRequestRequest): Promise<UploadRequestView> {
-    return (await this.request('POST', `/api/v1/requests/${encodeURIComponent(requestId)}/close`, {
-      body: request ?? {},
-    })).json() as Promise<UploadRequestView>;
+  async closeRequest(
+    requestId: string,
+    request?: CloseUploadRequestRequest,
+  ): Promise<UploadRequestView> {
+    return (
+      await this.request('POST', `/api/v1/requests/${encodeURIComponent(requestId)}/close`, {
+        body: request ?? {},
+      })
+    ).json() as Promise<UploadRequestView>;
   }
 
   /** Lists the materials completed through a request (metadata only). */
-  async listRequestMaterials(requestId: string, options: ListOptions = {}): Promise<Page<MaterialView>> {
-    return (await this.request('GET', `/api/v1/requests/${encodeURIComponent(requestId)}/materials`, {
-      query: { cursor: options.cursor ?? undefined, limit: options.limit },
-    })).json() as Promise<Page<MaterialView>>;
+  async listRequestMaterials(
+    requestId: string,
+    options: ListOptions = {},
+  ): Promise<Page<MaterialView>> {
+    return (
+      await this.request('GET', `/api/v1/requests/${encodeURIComponent(requestId)}/materials`, {
+        query: { cursor: options.cursor ?? undefined, limit: options.limit },
+      })
+    ).json() as Promise<Page<MaterialView>>;
   }
 
   /* asset upload links (operator order 2026-10-06; admin human / assets:write) --- */
@@ -461,27 +664,35 @@ export class CustomerAssetsClient {
   async listAssetUploadLinks(
     options: { client?: string; asset?: string } & ListOptions = {},
   ): Promise<Page<AssetUploadLinkAdminView>> {
-    return (await this.request('GET', '/api/v1/asset-upload-links', {
-      query: {
-        client: options.client,
-        asset: options.asset,
-        cursor: options.cursor ?? undefined,
-        limit: options.limit,
-      },
-    })).json() as Promise<Page<AssetUploadLinkAdminView>>;
+    return (
+      await this.request('GET', '/api/v1/asset-upload-links', {
+        query: {
+          client: options.client,
+          asset: options.asset,
+          cursor: options.cursor ?? undefined,
+          limit: options.limit,
+        },
+      })
+    ).json() as Promise<Page<AssetUploadLinkAdminView>>;
   }
 
   /** Gets one asset upload link (admin human); never carries the token. */
   async getAssetUploadLink(linkId: string): Promise<AssetUploadLinkAdminView> {
-    return (await this.request('GET', `/api/v1/asset-upload-links/${encodeURIComponent(linkId)}`))
-      .json() as Promise<AssetUploadLinkAdminView>;
+    return (
+      await this.request('GET', `/api/v1/asset-upload-links/${encodeURIComponent(linkId)}`)
+    ).json() as Promise<AssetUploadLinkAdminView>;
   }
 
   /** Closes an OPEN link early (admin human); 409 when already ended. */
-  async closeAssetUploadLink(linkId: string, request?: CloseAssetUploadLinkRequest): Promise<AssetUploadLinkAdminView> {
-    return (await this.request('POST', `/api/v1/asset-upload-links/${encodeURIComponent(linkId)}/close`, {
-      body: request ?? {},
-    })).json() as Promise<AssetUploadLinkAdminView>;
+  async closeAssetUploadLink(
+    linkId: string,
+    request?: CloseAssetUploadLinkRequest,
+  ): Promise<AssetUploadLinkAdminView> {
+    return (
+      await this.request('POST', `/api/v1/asset-upload-links/${encodeURIComponent(linkId)}/close`, {
+        body: request ?? {},
+      })
+    ).json() as Promise<AssetUploadLinkAdminView>;
   }
 
   /**
@@ -489,26 +700,38 @@ export class CustomerAssetsClient {
    * asset id — the exact import set of `portal-asset-pull` (admin human or
    * agent with materials:read).
    */
-  async listAssetUploadLinkMaterials(assetId: string, options: ListOptions = {}): Promise<Page<AssetTargetMaterialView>> {
-    return (await this.request('GET', '/api/v1/asset-upload-links/materials', {
-      query: { asset: assetId, cursor: options.cursor ?? undefined, limit: options.limit },
-    })).json() as Promise<Page<AssetTargetMaterialView>>;
+  async listAssetUploadLinkMaterials(
+    assetId: string,
+    options: ListOptions = {},
+  ): Promise<Page<AssetTargetMaterialView>> {
+    return (
+      await this.request('GET', '/api/v1/asset-upload-links/materials', {
+        query: { asset: assetId, cursor: options.cursor ?? undefined, limit: options.limit },
+      })
+    ).json() as Promise<Page<AssetTargetMaterialView>>;
   }
 
   /* guest asset upload family (mirrors the guest request methods' shape) --- */
 
   /** GET /api/v1/a/:token — minimal view (asset/project titles + quota). */
   async getAssetUploadGuestView(token: string): Promise<GuestAssetLinkView> {
-    return (await this.request('GET', `/api/v1/a/${encodeURIComponent(token)}`))
-      .json() as Promise<GuestAssetLinkView>;
+    return (
+      await this.request('GET', `/api/v1/a/${encodeURIComponent(token)}`)
+    ).json() as Promise<GuestAssetLinkView>;
   }
 
   /** POST /api/v1/a/:token/uploads — client-quota reservation only. */
-  async initAssetUpload(token: string, request: GuestAssetInitUploadRequest, idempotencyKey?: string): Promise<GuestUploadSessionView> {
-    return (await this.request('POST', `/api/v1/a/${encodeURIComponent(token)}/uploads`, {
-      body: request,
-      idempotencyKey,
-    })).json() as Promise<GuestUploadSessionView>;
+  async initAssetUpload(
+    token: string,
+    request: GuestAssetInitUploadRequest,
+    idempotencyKey?: string,
+  ): Promise<GuestUploadSessionView> {
+    return (
+      await this.request('POST', `/api/v1/a/${encodeURIComponent(token)}/uploads`, {
+        body: request,
+        idempotencyKey,
+      })
+    ).json() as Promise<GuestUploadSessionView>;
   }
 
   /** PUT /api/v1/a/:token/uploads/:id/content — same streaming staging. */
@@ -518,20 +741,24 @@ export class CustomerAssetsClient {
     body: BodyInit,
     options: { contentType?: string } = {},
   ): Promise<PutUploadResult> {
-    return (await this.request(
-      'PUT',
-      `/api/v1/a/${encodeURIComponent(token)}/uploads/${encodeURIComponent(uploadId)}/content`,
-      { rawBody: body, contentType: options.contentType },
-    )).json() as Promise<PutUploadResult>;
+    return (
+      await this.request(
+        'PUT',
+        `/api/v1/a/${encodeURIComponent(token)}/uploads/${encodeURIComponent(uploadId)}/content`,
+        { rawBody: body, contentType: options.contentType },
+      )
+    ).json() as Promise<PutUploadResult>;
   }
 
   /** POST /api/v1/a/:token/uploads/:id/complete — verify + attribute. */
   async completeAssetUpload(token: string, uploadId: string): Promise<GuestAssetCompleteResult> {
-    return (await this.request(
-      'POST',
-      `/api/v1/a/${encodeURIComponent(token)}/uploads/${encodeURIComponent(uploadId)}/complete`,
-      {},
-    )).json() as Promise<GuestAssetCompleteResult>;
+    return (
+      await this.request(
+        'POST',
+        `/api/v1/a/${encodeURIComponent(token)}/uploads/${encodeURIComponent(uploadId)}/complete`,
+        {},
+      )
+    ).json() as Promise<GuestAssetCompleteResult>;
   }
 
   /* tailnet ingest (§10 customer-assets-requests; NO credentials, NO portal) - */
@@ -555,10 +782,16 @@ export class CustomerAssetsClient {
       throw new Error('ingestBaseUrl must be an http(s) origin');
     }
     const url = new URL(`${base.origin}/subir/${encodeURIComponent(token)}${pathSuffix}`);
-    for (const [key, value] of Object.entries(init.query ?? {})) url.searchParams.set(key, String(value));
+    for (const [key, value] of Object.entries(init.query ?? {}))
+      url.searchParams.set(key, String(value));
     const headers = new Headers();
     if (init.contentType !== undefined) headers.set('content-type', init.contentType);
-    const response = await this.fetchImpl(url, { method, headers, body: init.body, redirect: 'error' });
+    const response = await this.fetchImpl(url, {
+      method,
+      headers,
+      body: init.body,
+      redirect: 'error',
+    });
     if (!response.ok) {
       let code: ApiError['error']['code'] = 'internal';
       let message = response.statusText || 'ingest request failed';
@@ -596,7 +829,12 @@ export class CustomerAssetsClient {
       body,
       ...(options.contentType !== undefined ? { contentType: options.contentType } : {}),
       ...(options.offset !== undefined || options.total !== undefined
-        ? { query: { ...(options.offset !== undefined ? { offset: options.offset } : {}), ...(options.total !== undefined ? { total: options.total } : {}) } }
+        ? {
+            query: {
+              ...(options.offset !== undefined ? { offset: options.offset } : {}),
+              ...(options.total !== undefined ? { total: options.total } : {}),
+            },
+          }
         : {}),
     });
   }
@@ -607,14 +845,22 @@ export class CustomerAssetsClient {
     token: string,
     request: TailnetIngestCompleteRequest,
   ): Promise<TailnetIngestCompleteResult> {
-    return this.ingestRequest<TailnetIngestCompleteResult>('POST', ingestBaseUrl, token, '/complete', {
-      body: JSON.stringify(request),
-      contentType: 'application/json',
-    });
+    return this.ingestRequest<TailnetIngestCompleteResult>(
+      'POST',
+      ingestBaseUrl,
+      token,
+      '/complete',
+      {
+        body: JSON.stringify(request),
+        contentType: 'application/json',
+      },
+    );
   }
 }
 
 /** Convenience factory. */
-export function createCustomerAssetsClient(options: CustomerAssetsClientOptions): CustomerAssetsClient {
+export function createCustomerAssetsClient(
+  options: CustomerAssetsClientOptions,
+): CustomerAssetsClient {
   return new CustomerAssetsClient(options);
 }

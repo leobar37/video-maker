@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "id": "leobar-youtube",
+  "version": 1,
+  "name": "Leobar · edición práctica con IA (solo YouTube)",
+  "identity": {
+    "palette": [
+      "#081118",
+      "#163A43",
+      "#6AE6DF",
+      "#FFFFFF"
+    ],
+    "fonts": [
+      "Arial",
+      "Helvetica",
+      "sans-serif"
+    ],
+    "tone": "Español, primera persona, práctico, curioso y honesto; sin promesas absolutas ni hype.",
+    "rules": [
+      "La voz y el argumento mandan: conservar frases completas antes que forzar duración.",
+      "Publicar solo en las cuentas verificadas del perfil leobar y con aprobación específica del render y texto actuales.",
+      "Piezas landscape largas (screen recordings, demos): YouTube (este preset); LinkedIn va en leobar-wide. X queda para piezas <140s del preset leobar."
+    ]
+  },
+  "editing": {
+    "width": 1920,
+    "height": 1248,
+    "fps": 30,
+    "captions": {
+      "component": "WordSubtitles",
+      "cameraYPercent": 67,
+      "screenYPercent": 60,
+      "maxWords": 4,
+      "maxChars": 28,
+      "fontSize": 48,
+      "accentColor": "#6AE6DF",
+      "textColor": "#FFFFFF"
+    },
+    "audio": {
+      "source": "original",
+      "tracks": 1,
+      "ttsByDefault": false,
+      "musicByDefault": false,
+      "targetLufs": -16,
+      "maxTruePeakDbtp": -1.5,
+      "normalizationTargetTruePeakDbtp": -2
+    },
+    "cuts": {
+      "requireAcousticEvidence": true,
+      "neverCutFromAsrAlone": true,
+      "preserveEffectPoses": true,
+      "preserveCompletePhrases": true
+    },
+    "render": {
+      "strategy": "ffmpeg-continuous-body-remotion-overlays",
+      "videoCodec": "h264",
+      "pixelFormat": "yuv420p",
+      "audioCodec": "aac",
+      "sampleRate": 48000,
+      "audioBitrate": "192k"
+    }
+  },
+  "publishing": {
+    "provider": "zernio",
+    "profile": {
+      "name": "leobar",
+      "id": "6ab44f589c4fc6a894efdfff"
+    },
+    "targets": [
+      {
+        "platform": "youtube",
+        "accountId": "6ab44f978d284ffb2137f7b9",
+        "username": "leobar3787",
+        "constraints": {
+          "maxDurationSeconds": 900,
+          "maxTextCharacters": 5000,
+          "maxTitleCharacters": 100
+        },
+        "options": {
+          "visibility": "public",
+          "madeForKids": false,
+          "categoryId": "28"
+        }
+      }
+    ],
+    "maxHashtags": 5,
+    "discloseSyntheticMediaWhenPresent": true
+  },
+  "safety": {
+    "publishRequiresExplicitApproval": true,
+    "paidGenerationRequiresNewBudgetApproval": true,
+    "neverRetryUncertainPublication": true,
+    "uploadOnlyFinalAndCover": true,
+    "preserveOriginals": true
+  }
+}

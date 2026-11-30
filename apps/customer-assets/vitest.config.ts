@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 
@@ -10,6 +11,28 @@ import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 const migrations = await readD1Migrations('./migrations');
 
 export default defineConfig({
+  resolve: {
+    alias: [
+      {
+        find: /^@videomaker\/customer-assets$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/customer-assets/src/contracts.ts', import.meta.url),
+        ),
+      },
+      {
+        find: /^@videomaker\/customer-assets\/client$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/customer-assets/src/client.ts', import.meta.url),
+        ),
+      },
+      {
+        find: /^@videomaker\/customer-assets\/calendar$/,
+        replacement: fileURLToPath(
+          new URL('../../packages/customer-assets/src/calendar-contracts.ts', import.meta.url),
+        ),
+      },
+    ],
+  },
   plugins: [
     cloudflareTest({
       miniflare: {
@@ -25,11 +48,6 @@ export default defineConfig({
   // run inside the emulated workerd pool; they have their own runners
   // (test:ui / test:e2e). Default vitest excludes are preserved.
   test: {
-    exclude: [
-      '**/node_modules/**',
-      '**/dist/**',
-      'tests/dashboard.test.tsx',
-      'tests/e2e/**',
-    ],
+    exclude: ['**/node_modules/**', '**/dist/**', 'tests/**/*.test.tsx', 'tests/e2e/**'],
   },
 });

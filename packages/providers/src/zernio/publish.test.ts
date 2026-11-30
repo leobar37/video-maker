@@ -13,6 +13,7 @@ import {
   PostValidationError,
   validateSocialPost,
   ZernioPublisher,
+  buildPostBody,
 } from './publish';
 import { extractCreatedPost, extractListedPosts, targetReceiptOf } from './post-response';
 import type { ReconcileFinding, ReconcileLookup } from './status';
@@ -917,5 +918,27 @@ describe('ZernioPublisher.reconcile (the only exit from uncertainty)', () => {
     expect(result.outcome).toBe('uncertain');
     expect(result.detail).toContain('inconclusive');
     expect(transport.posts).toHaveLength(1);
+  });
+});
+
+describe('Zernio typed nonvideo payloads', () => {
+  it('emits empty media for text and explicit ordered images without thumbnails', () => {
+    const text: SocialPost = { idempotencyKey: 'text-key', account: 'acc-1', text: 'Copy', media: [], mediaKind: 'text' };
+    expect(buildPostBody(text, { platform: 'linkedin', accountId: 'acc-1' }, { scheduled: false, timezone: 'UTC' }).mediaItems).toEqual([]);
+    const image: SocialPost = { ...text, mediaKind: 'images', media: ['https://cdn.example/b.webp', 'https://cdn.example/a.png'] };
+    expect(buildPostBody(image, { platform: 'instagram', accountId: 'acc-1' }, { scheduled: false, timezone: 'UTC' }).mediaItems).toEqual([
+      { url: 'https://cdn.example/b.webp', type: 'image' }, { url: 'https://cdn.example/a.png', type: 'image' },
+    ]);
+    expect(validateSocialPost({ ...image, coverUrl: 'https://cdn.example/video-cover.png' }).ok).toBe(false);
+  });
+  it('maps verified native full-root threadItems on a single target, not sequential posts', () => {
+    const post: SocialPost = { idempotencyKey: 'thread-key', account: 'acc-1', text: 'Display/search copy', media: [], mediaKind: 'thread',
+      twitter: { threadItems: [{ content: 'Root', mediaItems: [{ url: 'https://cdn.example/a.png', type: 'image' }] }, { content: 'Reply', mediaItems: [] }] } };
+    const body = buildPostBody(post, { platform: 'twitter', accountId: 'acc-1' }, { scheduled: false, timezone: 'UTC' });
+    expect(body.platforms).toEqual([{ platform: 'twitter', accountId: 'acc-1', customMedia: [], platformSpecificData: post.twitter }]);
+    expect(body.content).toBe('Display/search copy');
+    expect(body.mediaItems).toEqual([]);
+    expect(validateSocialPost(post).ok).toBe(true);
+    expect(validateSocialPost({ ...post, mediaKind: 'text' }).ok).toBe(false);
   });
 });

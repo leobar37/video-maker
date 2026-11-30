@@ -15,12 +15,19 @@ export {
   CreatorPlatformSchema, CreatorPresetSchema, CreatorDraftSchema, CreatorProjectSchema,
   CreatorQaSchema, CreatorProbeSchema, CreatorTikTokInfoSchema, CreatorTikTokEnvelopeSchema,
   CreatorIntentSchema, CreatorTargetResultSchema, CreatorRemotePostSchema, CreatorLookupSchema,
+  CreatorImageQaSchema, CreatorContentQaSchema,
   type CreatorPreset, type CreatorDraft, type CreatorProject, type CreatorMediaQa,
+  type CreatorPlatform,
   type CreatorIntent, type CreatorTargetResult, type CreatorTikTokCapability,
+  type CreatorImageQa, type CreatorContentQa,
 } from './creator';
 export * from './creator-batch';
 export * from './creator-preflight';
 export * from './creator-pilot';
+export * from './dashboard';
+export * from './video-workflow';
+export * from './agent-review';
+export * from './content-project';
 
 /**
  * Current (latest) `schemaVersion` per contract. Older versions remain

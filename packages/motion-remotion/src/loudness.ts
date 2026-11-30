@@ -17,6 +17,7 @@
  * without spawning ffmpeg.
  */
 
+import { execFile } from 'node:child_process';
 import { rename, rm } from 'node:fs/promises';
 import { extname } from 'node:path';
 
@@ -32,9 +33,20 @@ export interface FfmpegRunner {
   run(args: readonly string[]): Promise<FfmpegResult>;
 }
 
-/** Default runner: spawns the system `ffmpeg` binary. */
+/** Default runner: spawns the system `ffmpeg` binary (Bun o Node). */
 export const processFfmpegRunner: FfmpegRunner = {
   async run(args) {
+    if (typeof Bun === 'undefined') {
+      const { execFile } = await import('node:child_process');
+      const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
+        execFile('ffmpeg', args, { maxBuffer: 64 * 1024 * 1024 }, (error, out, err) => {
+          const exitCode = typeof (error as { code?: unknown })?.code === 'number' ? (error as { code: number }).code : null;
+          if (error !== null && exitCode === null) reject(error);
+          else resolve({ stdout: String(out), stderr: String(err), code: exitCode ?? 0 });
+        });
+      });
+      return { exitCode: code, stdout, stderr };
+    }
     const proc = Bun.spawn(['ffmpeg', ...args], { stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),

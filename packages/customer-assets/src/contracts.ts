@@ -16,12 +16,7 @@
 export type PrincipalKind = 'admin' | 'member' | 'agent';
 
 /** Media types accepted by uploads v1 (decisions.json defaults; HEIC excluded). */
-export const V1_MEDIA_TYPES = [
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'video/mp4',
-] as const;
+export const V1_MEDIA_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4'] as const;
 export type V1MediaType = (typeof V1_MEDIA_TYPES)[number];
 
 /** Machine-readable error codes (contracts.md §6). */
@@ -84,6 +79,8 @@ export const AGENT_SCOPES = [
   // scope; a grant created before this scope existed simply never holds it
   // (same pattern as `access:write` / `requests:*`).
   'assets:write',
+  'calendars:read',
+  'calendars:write',
 ] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
@@ -454,7 +451,6 @@ export interface GuestCompleteResult {
   request: GuestRequestView;
 }
 
-
 /* ---------------------------------------------------------------------------
  * Asset upload links (operator order 2026-10-06; contracts aditivos §9 ·
  * customer-assets-requests). An operator (admin human OR agent key holding
@@ -657,3 +653,42 @@ export interface TailnetIngestCompleteResult extends TailnetIngestManifest {
   /** True when the take had already landed (replay converges, no dup). */
   idempotent: boolean;
 }
+
+export type {
+  CalendarActor,
+  CalendarActionContext,
+  CalendarPlatform,
+  CalendarFormat,
+  CalendarTerms,
+  CalendarWeeklyPlanSnapshot,
+  CalendarProposalPost,
+  CalendarProposal,
+  CalendarTemplate,
+  CalendarPackageTemplate,
+  InstantiateCalendarPackageProposalInput,
+  CalendarProductionBinding,
+  CalendarReview,
+  CalendarPublicationConfiguration,
+  CalendarPublicationStatus,
+  CalendarInvoice,
+  CalendarPayment,
+  CalendarCost,
+  CalendarPackageAction,
+  CalendarPostState,
+  CalendarPackageState,
+  CalendarPackageReport,
+  CalendarCustomerPackageView,
+  CalendarPackageCustomerView,
+  CreateCalendarPackageRequest,
+  ApplyCalendarPackageActionRequest,
+  CalendarPackageHistoryView,
+} from './calendar-contracts';
+
+export type {
+  CalendarPackageSummary,
+  CalendarPackageMedia,
+  CalendarPackageResource,
+  CalendarTemplateRecord,
+  CalendarTemplateWriteRequest,
+  CalendarTemplatePackageRequest,
+} from './calendar-api-contracts';

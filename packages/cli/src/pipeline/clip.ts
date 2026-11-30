@@ -9,6 +9,7 @@
  * remote sources (YouTube URLs) are rejected with an actionable error because
  * `yt-dlp` is not wired in this part (plan: local file required).
  */
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
@@ -303,10 +304,18 @@ export async function probeSource(process: ProcessRunner, srcPath: string): Prom
       `ffprobe reported no usable frame rate for ${srcPath} (r_frame_rate "${String(video.r_frame_rate)}").`,
     );
   }
-  const hasher = new Bun.CryptoHasher('sha256');
+  // Hash agnóstico de runtime: Bun.CryptoHasher si existe; node:crypto si no
+  // (el dashboard TanStack corre su SSR bajo Node).
+  let digestHex: string;
   try {
-    for await (const chunk of createReadStream(srcPath)) {
-      hasher.update(chunk as Uint8Array);
+    if (typeof Bun !== 'undefined') {
+      const hasher = new Bun.CryptoHasher('sha256');
+      for await (const chunk of createReadStream(srcPath)) hasher.update(chunk as Uint8Array);
+      digestHex = hasher.digest('hex');
+    } else {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(srcPath)) hash.update(chunk as Uint8Array);
+      digestHex = hash.digest('hex');
     }
   } catch (cause) {
     throw new Error(`cannot read source file ${srcPath} to hash it.`, { cause });
@@ -316,7 +325,7 @@ export async function probeSource(process: ProcessRunner, srcPath: string): Prom
     width,
     height,
     fps,
-    sha256: hasher.digest('hex'),
+    sha256: digestHex,
   };
 }
 

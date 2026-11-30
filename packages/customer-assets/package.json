@@ -7,6 +7,10 @@
   "types": "./src/contracts.ts",
   "exports": {
     ".": "./src/contracts.ts",
-    "./client": "./src/client.ts"
+    "./client": "./src/client.ts",
+    "./calendar": "./src/calendar-contracts.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
   }
 }

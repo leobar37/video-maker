@@ -23,8 +23,12 @@ export interface RemotePostEvidence {
   platform: string;
   accountId: string;
   content: string;
-  videoUrl: string;
-  coverUrl: string;
+  videoUrl?: string;
+  coverUrl?: string;
+  mediaKind?: 'text' | 'images' | 'thread';
+  title?: string;
+  mediaItems?: Array<{ url: string; type: 'image' }>;
+  threadItems?: Array<{ content: string; mediaItems: Array<{ url: string; type: 'image' }> }>;
   createdAfter: string;
   createdBefore: string;
 }
@@ -100,10 +104,10 @@ function paginationOf(body: unknown): ListPagination | null {
 }
 
 function validEvidence(evidence: RemotePostEvidence): boolean {
-  return (['profileId', 'platform', 'accountId', 'videoUrl', 'coverUrl'] as const).every((field) => {
+  return (['profileId', 'platform', 'accountId'] as const).every((field) => {
     const value = evidence[field];
     return typeof value === 'string' && value.trim().length > 0;
-  }) && typeof evidence.content === 'string' &&
+  }) && (evidence.mediaKind ? Array.isArray(evidence.mediaItems) : !!evidence.videoUrl && !!evidence.coverUrl) && typeof evidence.content === 'string' &&
     typeof evidence.createdAfter === 'string' && typeof evidence.createdBefore === 'string' &&
     Number.isFinite(Date.parse(evidence.createdAfter)) && Number.isFinite(Date.parse(evidence.createdBefore)) &&
     Date.parse(evidence.createdAfter) <= Date.parse(evidence.createdBefore);
@@ -118,14 +122,37 @@ function matchesPayload(post: CreatedPost, evidence: RemotePostEvidence): boolea
     platform.accountId === evidence.accountId &&
     (platform.profileId === undefined || platform.profileId === evidence.profileId));
   const media = post.mediaItems;
-  return targets.length === 1 && media !== undefined && media.length === 1 &&
-    media[0]?.url === evidence.videoUrl && media[0]?.thumbnail === evidence.coverUrl;
+  if (targets.length !== 1 || media === undefined) return false;
+  if (!evidence.mediaKind) return media.length === 1 && media[0]?.url === evidence.videoUrl && media[0]?.thumbnail === evidence.coverUrl;
+  const target = targets[0]!;
+  if (target.invalidContentPayload || post.title !== evidence.title || (target.customContent !== undefined && target.customContent !== evidence.content)) return false;
+  const orderedMedia = target.customMedia ?? media;
+  if (!evidence.mediaItems || orderedMedia.length !== evidence.mediaItems.length ||
+    orderedMedia.some((item, index) => item.url !== evidence.mediaItems?.[index]?.url || item.type !== 'image' || item.thumbnail !== undefined)) return false;
+  if (evidence.mediaKind === 'thread') {
+    const items = target.platformSpecificData?.threadItems;
+    if (!Array.isArray(items) || items.length !== evidence.threadItems?.length) return false;
+    return items.every((item, index) => {
+      const expected = evidence.threadItems?.[index];
+      const mediaItems = isRecord(item) ? item.mediaItems ?? [] : undefined;
+      return isRecord(item) && item.content === expected?.content && Array.isArray(mediaItems) &&
+        mediaItems.length === expected?.mediaItems.length && mediaItems.every((mediaItem, mediaIndex) =>
+          isRecord(mediaItem) && mediaItem.url === expected?.mediaItems[mediaIndex]?.url &&
+          mediaItem.type === 'image' && mediaItem.thumbnail === undefined);
+    });
+  }
+  return true;
 }
 
 function found(post: CreatedPost, options: RemoteReconcileOptions,
   evidenceSource: ReconcileFinding['evidenceSource']): ReconcileFinding {
   const target = options.target ?? options.evidence;
   const receipt = receiptOf(post, target);
+  if (options.evidence?.mediaKind === 'thread' && receipt.outcome === 'published') {
+    if (post.status?.toLowerCase() !== 'published') return { verdict: 'found', remoteId: post.id, outcome: 'uncertain', detail: 'Native thread root receipt does not prove operation completion; never resubmit', evidenceSource };
+    return { verdict: 'found', remoteId: post.id, outcome: 'published', ...(receipt.url ? { url: receipt.url } : {}),
+      detail: 'Native thread operation receipt; individual item receipts unavailable', evidenceSource };
+  }
   return { verdict: 'found', remoteId: post.id, outcome: receipt.outcome,
     ...(receipt.url ? { url: receipt.url } : {}), detail: receipt.detail, evidenceSource };
 }
@@ -146,6 +173,7 @@ export function remoteReconcileLookup(
         if (response.status !== 200) return inconclusive(`GET ${path} → HTTP ${response.status}; state unknown`);
         const post = extractCreatedPost(response.body);
         if (!post || post.id !== options.remoteId) return inconclusive('remote response identity does not match the stored post');
+        if (options.evidence?.mediaKind && (!validEvidence(options.evidence) || !matchesPayload(post, options.evidence))) return inconclusive('Remote content/ordered media/title/target payload does not match immutable intent');
         return found(post, options, 'remote-id');
       }
       if (options.evidence && !validEvidence(options.evidence)) return inconclusive('invalid payload evidence/window');
@@ -171,7 +199,7 @@ export function remoteReconcileLookup(
           const contradicts = (post.idempotencyKey !== undefined && post.idempotencyKey !== idempotencyKey) ||
             (post.requestId !== undefined && post.requestId !== idempotencyKey);
           if (echoed && contradicts) return inconclusive('conflicting echoed request identities');
-          if (echoed) candidates.push({ post, source: 'echoed-key' });
+          if (echoed && (!options.evidence?.mediaKind || matchesPayload(post, options.evidence))) candidates.push({ post, source: 'echoed-key' });
           else if (!contradicts && options.evidence && matchesPayload(post, options.evidence)) {
             candidates.push({ post, source: 'payload' });
           }

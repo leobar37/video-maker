@@ -19,6 +19,7 @@ import { defaultMediaDeps, type MediaCommandDeps } from '../pipeline/deps';
 import { runPublish } from '../pipeline/publish';
 import { loadIdentity, localPath, readJson, sha256, writeJson, type Preset } from './model';
 import { measureMedia, planPublication } from './qa';
+import { measureContent, selectedImages } from './content';
 import {
   checkedCreatorClient, checkedCreatorStorage, remoteCreatorPreflight, CreatorPreflightError,
   type CreatorCapacitySource, type CreatorCapacityObserver,
@@ -40,6 +41,8 @@ export interface CreatorPublishOptions {
   queuePolicy?: CreatorBatchQueuePolicy;
   /** Validated read-only evidence for batch progress; never authorizes a retry. */
   onCapacity?: CreatorCapacityObserver;
+  /** Read-only domain pin check, before planning and again at the wire guard; must be repeatable. */
+  beforeSubmit?: () => Promise<void>;
 }
 
 interface CreatorIdentity {
@@ -59,7 +62,9 @@ function selectedTargets(preset: Preset, targetAccountIds?: readonly string[]): 
 }
 
 function validateIntent(intent: Intent, identity: CreatorIdentity, fileKey: string, expected?: Intent): void {
-  const key = `creator:${sha256(`${identity.manifest.id}:${intent.videoSha256}:${intent.accountId}`)}`;
+  const key = intent.mediaKind
+    ? `creator:${sha256(`${identity.manifest.id}:${intent.mediaKind}:${intent.payloadSha256}:${intent.accountId}`)}`
+    : `creator:${sha256(`${identity.manifest.id}:${intent.videoSha256}:${intent.accountId}`)}`;
   if (intent.projectId !== identity.manifest.id || intent.idempotencyKey !== key ||
       fileKey !== key.slice('creator:'.length) ||
       !identity.preset.publishing.targets.some((target) => target.platform === intent.platform && target.accountId === intent.accountId) ||
@@ -67,6 +72,7 @@ function validateIntent(intent: Intent, identity: CreatorIdentity, fileKey: stri
     throw new Error('Intent project/target/file key mismatch; never resubmit');
   }
   if (expected && (intent.digest !== expected.digest || intent.videoSha256 !== expected.videoSha256 ||
+      intent.mediaKind !== expected.mediaKind || intent.payloadSha256 !== expected.payloadSha256 ||
       intent.accountId !== expected.accountId || intent.platform !== expected.platform || intent.idempotencyKey !== expected.idempotencyKey)) {
     throw new Error('Existing intent approved digest/identity mismatch; never replace or resubmit');
   }
@@ -154,6 +160,10 @@ function intentEvidence(intent: Intent): RemotePostEvidence | undefined {
   return {
     profileId: intent.evidence.profileId, platform: intent.platform, accountId: intent.accountId,
     content: intent.evidence.content, videoUrl: intent.evidence.videoUrl, coverUrl: intent.evidence.coverUrl,
+    ...(intent.mediaKind ? {
+      mediaKind: intent.mediaKind, title: intent.evidence.title,
+      mediaItems: intent.evidence.mediaItems, threadItems: intent.evidence.threadItems,
+    } : {}),
     createdAfter: new Date(submitted - 5 * 60_000).toISOString(),
     createdBefore: new Date(submitted + 5 * 60_000).toISOString(),
   };
@@ -183,6 +193,7 @@ async function inspectIntent(project: string, intent: Intent, client: ZernioClie
       ...(state === 'published' && finding.url ? { url: finding.url } : {}),
       // Do not persist remote error bodies/messages as local reconciliation evidence.
       detail: state === 'uncertain' ? 'Remote GET evidence is inconclusive; never resubmit'
+        : intent.mediaKind === 'thread' && state === 'published' ? 'Native thread operation receipt; individual item receipts unavailable'
         : `Remote GET proves ${state} (${finding.evidenceSource ?? 'unknown'})`,
     } };
   } catch {
@@ -206,10 +217,11 @@ async function claimIntent(project: string, intent: Intent): Promise<boolean> {
   try { await directory.sync(); } finally { await directory.close(); }
   return true;
 }
-async function uploadMedia(store: ObjectStore, project: string, relative: string, expectedHash: string, type: 'video/mp4' | 'image/png', deps: CreatorDeps): Promise<string> {
+async function uploadMedia(store: ObjectStore, project: string, relative: string, expectedHash: string, type: 'video/mp4' | 'image/png' | 'image/jpeg' | 'image/webp', deps: CreatorDeps): Promise<string> {
   const bytes = await readFile(await localPath(project, relative));
   if (sha256(bytes) !== expectedHash) throw new Error('Media changed after approval/QA; upload refused');
-  const key = `creator/media/${expectedHash}.${type === 'video/mp4' ? 'mp4' : 'png'}`;
+  const extensions = { 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+  const key = `creator/media/${expectedHash}.${extensions[type]}`;
   const ctx = deps.media.providerContext();
   if (!await store.head(key, ctx)) await store.put(key, bytes, { contentType: type }, ctx);
   const verified = await store.inspect(key, ctx);
@@ -232,22 +244,42 @@ export async function publishCreator(project: string, deps: CreatorDeps, options
   const previous = await durableIntents(project, identity);
   const attempts: Array<{ target: CreatorTarget; intent: Intent; existing?: Intent }> = [];
   for (const target of targets) {
-    const idempotencyKey = `creator:${sha256(`${manifest.id}:${media.videoSha256}:${target.accountId}`)}`;
-    const intent: Intent = { schemaVersion: 1, idempotencyKey, platform: target.platform, accountId: target.accountId, projectId: manifest.id, videoSha256: media.videoSha256, digest };
+    const payloadSha256 = media.contentQa?.payloadSha256;
+    const idempotencyKey = draft.mediaKind
+      ? `creator:${sha256(`${manifest.id}:${draft.mediaKind}:${payloadSha256}:${target.accountId}`)}`
+      : `creator:${sha256(`${manifest.id}:${media.videoSha256}:${target.accountId}`)}`;
+    const intent: Intent = { schemaVersion: 1, idempotencyKey, platform: target.platform, accountId: target.accountId, projectId: manifest.id, digest,
+      ...(draft.mediaKind ? { mediaKind: draft.mediaKind, payloadSha256 } : { videoSha256: media.videoSha256 }) };
     const existing = previous.find((candidate) => candidate.idempotencyKey === idempotencyKey);
     if (existing) validateIntent(existing, identity, idempotencyKey.slice('creator:'.length), intent);
     attempts.push({ target, intent, existing });
   }
-  const qa = attempts.some((attempt) => !attempt.existing) ? await measureMedia(project, draft, preset, deps.media) : undefined;
-  if (qa && (qa.videoSha256 !== media.videoSha256 || qa.coverSha256 !== media.coverSha256)) throw new Error('Current media changed; regenerate QA and approval');
+  const fresh = attempts.some((attempt) => !attempt.existing);
+  const qa = fresh && !draft.mediaKind ? await measureMedia(project, draft, preset, deps.media) : undefined;
+  const contentQa = fresh && draft.mediaKind ? await measureContent(project, draft, preset) : undefined;
+  if ((qa && (qa.videoSha256 !== media.videoSha256 || qa.coverSha256 !== media.coverSha256)) ||
+      (contentQa && contentQa.payloadSha256 !== media.contentQa?.payloadSha256)) throw new Error('Current media changed; regenerate QA and approval');
   const client = await checkedCreatorClient(deps);
+  if (draft.mediaKind) for (const previousIntent of previous) {
+    if (attempts.some((attempt) => attempt.intent.idempotencyKey === previousIntent.idempotencyKey) ||
+      !targets.some((target) => target.accountId === previousIntent.accountId)) continue;
+    const previousState = await statusIntent(project, previousIntent, client, preset.publishing.profile.id, deps.media.providerContext());
+    if (previousState.state === 'uncertain' || previousState.state === 'pending') throw new Error('An earlier target payload is unresolved; never bypass its immutable intent with a new content key');
+  }
   let videoUrl = '';
   let coverUrl = '';
-  if (qa) {
-    await remotePreflight(client, deps, preset, qa.duration, targets.map((target) => target.accountId), options.queuePolicy, options.onCapacity);
-    const store = await checkedCreatorStorage(deps);
-    videoUrl = await uploadMedia(store, project, draft.video, media.videoSha256, 'video/mp4', deps);
-    coverUrl = await uploadMedia(store, project, draft.cover, media.coverSha256, 'image/png', deps);
+  const imageUrls: Record<string, string> = {};
+  const duration = qa?.duration ?? 0;
+  if (fresh) {
+    await remotePreflight(client, deps, preset, duration, targets.map((target) => target.accountId), options.queuePolicy, options.onCapacity);
+    if (qa || contentQa?.images.length) {
+      const store = await checkedCreatorStorage(deps);
+      if (qa) {
+        videoUrl = await uploadMedia(store, project, draft.video, media.videoSha256!, 'video/mp4', deps);
+        coverUrl = await uploadMedia(store, project, draft.cover, media.coverSha256!, 'image/png', deps);
+      }
+      for (const image of contentQa?.images ?? []) imageUrls[image.path] = await uploadMedia(store, project, image.path, image.sha256, `image/${image.format}`, deps);
+    }
   }
   const results: TargetResult[] = [];
   for (const attempt of attempts) {
@@ -257,15 +289,20 @@ export async function publishCreator(project: string, deps: CreatorDeps, options
       results.push(await statusIntent(project, attempt.existing, client, preset.publishing.profile.id, deps.media.providerContext()));
       continue;
     }
-    if (options.queuePolicy === 'require-capacity' && qa) {
+    if (options.queuePolicy === 'require-capacity' && fresh) {
       // A prior positive observation is not a reservation. Check this account again
       // before making a permanent fresh claim, after any upload/storage delay.
-      await remotePreflight(client, deps, preset, qa.duration, [target.accountId], options.queuePolicy, options.onCapacity);
+      await remotePreflight(client, deps, preset, duration, [target.accountId], options.queuePolicy, options.onCapacity);
     }
+    const mediaItems = draft.mediaKind === 'images' ? selectedImages(draft, target.platform).map((path) => ({ url: imageUrls[path]!, type: 'image' as const })) : [];
+    const threadItems = draft.mediaKind === 'thread' ? draft.platformThreads?.twitter?.map((item) => ({
+      content: item.content, mediaItems: (item.images ?? []).map((path) => ({ url: imageUrls[path]!, type: 'image' as const })),
+    })) : undefined;
     intent.evidence = {
       profileId: preset.publishing.profile.id,
-      content: draft.platformContent[target.platform] || draft.content,
-      videoUrl, coverUrl, submittedAt: deps.media.clock.now().toISOString(),
+      content: draft.mediaKind ? draft.platformContent[target.platform] ?? draft.content : draft.platformContent[target.platform] || draft.content,
+      ...(draft.mediaKind ? { mediaKind: draft.mediaKind, title: draft.platformTitles?.[target.platform] ?? draft.title, mediaItems, ...(threadItems ? { threadItems } : {}) } : { videoUrl, coverUrl }),
+      submittedAt: deps.media.clock.now().toISOString(),
     };
     IntentSchema.parse(intent); // Fail closed before persisting invalid/public-URL evidence.
     if (!await claimIntent(project, intent)) {
@@ -280,13 +317,16 @@ export async function publishCreator(project: string, deps: CreatorDeps, options
       continue;
     }
     let capacityFailure: CreatorPreflightError | undefined;
-    const publishMedia = options.queuePolicy === 'require-capacity' && qa
-      ? capacityGuardedMedia(deps, () => remotePreflight(client, deps, preset, qa.duration, [target.accountId], options.queuePolicy, options.onCapacity).then(() => {}),
-        (error) => { capacityFailure = error; })
-      : deps.media;
+    const publishMedia = capacityGuardedMedia(deps, async () => {
+      await options.beforeSubmit?.();
+      const final = await planPublication(project, options.spendCap);
+      if (final.blockers.length || final.digest !== digest) throw new Error('Approved content/media/profile changed before wire submit');
+      await remotePreflight(client, deps, preset, duration, [target.accountId], options.queuePolicy, options.onCapacity);
+    }, (error) => { capacityFailure = error; });
     let result: TargetResult;
     try {
       // Gate remains immediately before every target; engine owns provider journal and spend guard.
+      await options.beforeSubmit?.();
       const current = await planPublication(project, options.spendCap);
       if (current.blockers.length || current.digest !== digest) throw new Error('Draft/media/approval/spend changed during publication; no submit for this target');
       const tiktokSettings: SocialPost['tiktokSettings'] = target.platform === 'tiktok' ? {
@@ -299,9 +339,11 @@ export async function publishCreator(project: string, deps: CreatorDeps, options
       await localPath(project, `qa/publication/${idempotencyKey.replace(':', '-').slice(0, 64)}/journal.json`, true);
       const published = await runPublish({
         projectDir: project, deps: publishMedia, account: target.accountId, profileId: intent.evidence.profileId,
-        text: intent.evidence.content, title: draft.title,
-        media: [videoUrl], coverUrl, tags: draft.tags, tiktokSettings,
-        ...(target.platform === 'youtube' ? { youtube: { title: draft.title, ...target.options, ...(draft.syntheticMedia === true ? { containsSyntheticMedia: true } : {}) } } : {}),
+        text: intent.evidence.content, title: draft.platformTitles?.[target.platform] ?? draft.title,
+        media: draft.mediaKind ? mediaItems.map((item) => item.url) : [videoUrl],
+        ...(draft.mediaKind ? { mediaKind: draft.mediaKind, ...(threadItems ? { twitter: { threadItems } } : {}) } : { coverUrl }),
+        tags: draft.tags, tiktokSettings,
+        ...(target.platform === 'youtube' ? { youtube: { title: draft.platformTitles?.[target.platform] ?? draft.title, ...target.options, ...(draft.syntheticMedia === true ? { containsSyntheticMedia: true } : {}) } } : {}),
         idempotencyKey, spendCapUsd: typeof options.spendCap === 'number' ? options.spendCap : 0,
         force: false, now: () => deps.media.clock.now(), out: () => {},
       });
@@ -309,7 +351,7 @@ export async function publishCreator(project: string, deps: CreatorDeps, options
         ...(published.outcome.remoteId ? { remoteId: published.outcome.remoteId } : {}),
         ...(published.outcome.outcome === 'published' && published.outcome.url ? { url: published.outcome.url } : {}),
         // Transport causes and remote error messages may contain secrets; never persist arbitrary details.
-        detail: published.outcome.outcome === 'published' ? 'Provider target receipt proves publication'
+        detail: published.outcome.outcome === 'published' ? intent.mediaKind === 'thread' ? 'Native thread operation receipt; individual item receipts unavailable' : 'Provider target receipt proves publication'
           : published.outcome.outcome === 'accepted' ? 'Provider accepted publication; GET status required'
           : published.outcome.outcome === 'failed' ? 'Provider rejected publication; no automatic retry'
           : 'Publication state unknown; GET reconciliation required; never resubmit',

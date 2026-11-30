@@ -4,6 +4,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const slug = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 /** Video destinations supported by this workflow's Zernio adapter. */
 export const CreatorPlatformSchema = z.enum(['tiktok', 'youtube', 'linkedin', 'twitter', 'facebook', 'instagram']);
+export type CreatorPlatform = z.infer<typeof CreatorPlatformSchema>;
 const target = {
   accountId: z.string().min(1), username: z.string().min(1),
   constraints: z.object({ maxDurationSeconds: z.number().positive().optional(), maxTextCharacters: z.number().int().positive().optional(), maxTitleCharacters: z.number().int().positive().optional() }).strict().optional(),
@@ -32,6 +33,14 @@ export type CreatorPreset = z.infer<typeof CreatorPresetSchema>;
 export const CreatorDraftSchema = z.object({
   schemaVersion: z.literal(1), video: z.string(), cover: z.string(), title: z.string(), content: z.string(),
   platformContent: z.partialRecord(CreatorPlatformSchema, z.string()), tags: z.array(z.string().min(1)), syntheticMedia: z.boolean().nullable(),
+  platformTitles: z.partialRecord(CreatorPlatformSchema, z.string().trim().min(1)).optional(),
+  /** Omitted means the original video workflow; never default this field. */
+  mediaKind: z.enum(['text', 'images', 'thread']).optional(),
+  images: z.array(z.string().min(1)).optional(),
+  platformImages: z.partialRecord(CreatorPlatformSchema, z.array(z.string().min(1))).optional(),
+  platformThreads: z.object({ twitter: z.array(z.object({
+    content: z.string(), images: z.array(z.string().min(1)).optional(),
+  }).strict()).min(2).max(25).optional() }).strict().optional(),
   /**
    * Attribution line for third-party material ("Créditos: …"). Part of the
    * approval digest: changing it invalidates the approval, exactly like copy.
@@ -53,6 +62,17 @@ export const CreatorQaSchema = z.object({
   decoded: z.literal(true), coverDecoded: z.literal(true), coverWidth: z.number().int().positive(), coverHeight: z.number().int().positive(), coverCodec: z.literal('png'),
 }).strict();
 export type CreatorMediaQa = z.infer<typeof CreatorQaSchema>;
+export const CreatorImageQaSchema = z.object({
+  path: z.string().min(1), sha256: hash, bytes: z.number().int().positive(),
+  format: z.enum(['png', 'jpeg', 'webp']), width: z.number().int().positive(),
+  height: z.number().int().positive(), decoded: z.literal(true),
+}).strict();
+export const CreatorContentQaSchema = z.object({
+  schemaVersion: z.literal(1), mediaKind: z.enum(['text', 'images', 'thread']),
+  payloadSha256: hash, images: z.array(CreatorImageQaSchema),
+}).strict();
+export type CreatorImageQa = z.infer<typeof CreatorImageQaSchema>;
+export type CreatorContentQa = z.infer<typeof CreatorContentQaSchema>;
 export const CreatorProbeSchema = z.object({
   streams: z.array(z.object({ codec_type: z.string(), codec_name: z.string(), width: z.number().optional(), height: z.number().optional(), avg_frame_rate: z.string().optional(), duration: z.string().optional(), pix_fmt: z.string().optional(), sample_rate: z.string().optional() })),
   format: z.object({ duration: z.string().optional() }),
@@ -81,10 +101,30 @@ export type CreatorTikTokCapability = z.infer<typeof CreatorTikTokEnvelopeSchema
 export const CreatorIntentEvidenceSchema = z.object({
   profileId: z.string().min(1),
   content: z.string(),
-  videoUrl: z.string().url().refine(isHttpsPublicUrl, 'HTTPS public media URL required'),
-  coverUrl: z.string().url().refine(isHttpsPublicUrl, 'HTTPS public media URL required'),
+  videoUrl: z.string().url().refine(isHttpsPublicUrl, 'HTTPS public media URL required').optional(),
+  coverUrl: z.string().url().refine(isHttpsPublicUrl, 'HTTPS public media URL required').optional(),
+  mediaKind: z.enum(['text', 'images', 'thread']).optional(),
+  title: z.string().optional(),
+  mediaItems: z.array(z.object({
+    url: z.string().url().refine(isHttpsPublicUrl, 'HTTPS public media URL required'),
+    type: z.literal('image'),
+  }).strict()).optional(),
+  threadItems: z.array(z.object({
+    content: z.string(), mediaItems: z.array(z.object({
+      url: z.string().url().refine(isHttpsPublicUrl, 'HTTPS public media URL required'), type: z.literal('image'),
+    }).strict()),
+  }).strict()).optional(),
   submittedAt: z.string().datetime(),
-}).strict();
+}).strict().superRefine((value, ctx) => {
+  if (!value.mediaKind && (!value.videoUrl || !value.coverUrl)) ctx.addIssue({ code: 'custom', message: 'Legacy evidence requires video and cover URLs' });
+  if (value.mediaKind && (!value.mediaItems || value.videoUrl || value.coverUrl)) ctx.addIssue({ code: 'custom', message: 'Content evidence requires explicit ordered media without video/cover URLs' });
+  if (value.mediaKind === 'text' && value.mediaItems?.length) ctx.addIssue({ code: 'custom', message: 'Text evidence must have no media' });
+  if (value.mediaKind === 'thread' && (!value.threadItems || value.threadItems.length < 2)) ctx.addIssue({ code: 'custom', message: 'Thread evidence requires full ordered items' });
+  if (value.mediaKind === 'images' && !value.mediaItems?.length) ctx.addIssue({ code: 'custom', message: 'Image evidence requires ordered images' });
+  if (value.mediaKind && value.title === undefined) ctx.addIssue({ code: 'custom', message: 'Content evidence requires exact title' });
+  if (value.mediaKind === 'thread' && value.mediaItems?.length) ctx.addIssue({ code: 'custom', message: 'Thread evidence uses only per-item attachments' });
+  if (value.mediaKind !== 'thread' && value.threadItems !== undefined) ctx.addIssue({ code: 'custom', message: 'Only native thread evidence may contain thread items' });
+});
 export type CreatorIntentEvidence = z.infer<typeof CreatorIntentEvidenceSchema>;
 
 function isHttpsPublicUrl(value: string): boolean {
@@ -111,9 +151,17 @@ function isHttpsPublicUrl(value: string): boolean {
 
 export const CreatorIntentSchema = z.object({
   schemaVersion: z.literal(1), idempotencyKey: z.string().regex(/^creator:[a-f0-9]{64}$/),
-  platform: CreatorPlatformSchema, accountId: z.string().min(1), projectId: z.string(), videoSha256: hash, digest: hash,
+  platform: CreatorPlatformSchema, accountId: z.string().min(1), projectId: z.string(), videoSha256: hash.optional(), digest: hash,
   evidence: CreatorIntentEvidenceSchema.optional(),
-}).strict();
+  /** Nonvideo keys bind the complete reviewed payload, not a pretend video. */
+  mediaKind: z.enum(['text', 'images', 'thread']).optional(),
+  payloadSha256: hash.optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.mediaKind ? !value.payloadSha256 || value.videoSha256 !== undefined : !value.videoSha256 || value.payloadSha256 !== undefined) ctx.addIssue({ code: 'custom', message: 'Intent requires mode-specific payload hash' });
+  if (value.evidence && value.evidence.mediaKind !== value.mediaKind) ctx.addIssue({ code: 'custom', message: 'Intent/evidence mode mismatch' });
+  if (value.mediaKind && !value.evidence) ctx.addIssue({ code: 'custom', message: 'Nonvideo intents require immutable full evidence' });
+  if (value.mediaKind === 'thread' && value.platform !== 'twitter') ctx.addIssue({ code: 'custom', message: 'Native threads support only twitter' });
+});
 export type CreatorIntent = z.infer<typeof CreatorIntentSchema>;
 export const CreatorTargetResultSchema = z.object({
   platform: CreatorPlatformSchema, accountId: z.string().optional(), idempotencyKey: z.string(), state: z.enum(['published', 'pending', 'failed', 'uncertain', 'not-started']),

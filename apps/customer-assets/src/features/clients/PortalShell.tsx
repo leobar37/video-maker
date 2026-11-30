@@ -12,7 +12,13 @@ import type { ReactNode } from 'react';
 import type { PortalClientView } from '@videomaker/customer-assets';
 import { clientsKey, prunePortalCacheForClient } from '../../api/keys';
 import { useAcceptInvitations, useClients } from '../../api/hooks';
-import { Badge, EmptyState, ErrorState, IconChevronLeft, Spinner } from '../../components/ui/primitives';
+import {
+  Badge,
+  EmptyState,
+  ErrorState,
+  IconChevronLeft,
+  Spinner,
+} from '../../components/ui/primitives';
 import { SegmentedTabs } from '../../components/ui/tabs';
 import { useDocumentTitle } from '../../components/ui/head';
 import { LogoutButton, useSession } from '../auth/session';
@@ -22,6 +28,7 @@ const TABS = [
   { segment: 'assets', to: '/portal/$clientId/assets', label: 'Assets' },
   { segment: 'posts', to: '/portal/$clientId/posts', label: 'Posts' },
   { segment: 'instagram', to: '/portal/$clientId/instagram', label: 'Instagram' },
+  { segment: 'calendars', to: '/portal/$clientId/calendars', label: 'Calendarios' },
 ] as const;
 
 export function PortalHeader({ clientName }: { clientName?: string }) {
@@ -34,7 +41,9 @@ export function PortalHeader({ clientName }: { clientName?: string }) {
   const otherClients = memberships.data?.items ?? [];
   return (
     <header className="portal-header">
-      <p className="portal-title">Portal de clientes{clientName !== undefined ? ` · ${clientName}` : ''}</p>
+      <p className="portal-title">
+        Portal de clientes{clientName !== undefined ? ` · ${clientName}` : ''}
+      </p>
       {!isAdmin && clientName !== undefined && otherClients.length > 1 && (
         <details className="client-switcher">
           <summary aria-label="Cambiar de cliente">{clientName}</summary>
@@ -58,7 +67,9 @@ export function PortalHeader({ clientName }: { clientName?: string }) {
       )}
       <nav className="portal-user" aria-label="Sesión">
         <span>{me.me.email}</span>
-        <Badge tone={me.me.role === 'admin' ? 'warn' : 'plain'}>{me.me.role === 'admin' ? 'Admin' : 'Cliente'}</Badge>
+        <Badge tone={me.me.role === 'admin' ? 'warn' : 'plain'}>
+          {me.me.role === 'admin' ? 'Admin' : 'Cliente'}
+        </Badge>
         <LogoutButton />
       </nav>
     </header>
@@ -142,11 +153,21 @@ export function PortalClientLayout({ children }: { children: ReactNode }) {
  * Owns the per-route document title («Materiales — <cliente>») because only
  * here the client name and the open tab are known together.
  */
-function PortalClientSurface({ clientId, client, children }: { clientId: string; client: PortalClientView; children: ReactNode }) {
+function PortalClientSurface({
+  clientId,
+  client,
+  children,
+}: {
+  clientId: string;
+  client: PortalClientView;
+  children: ReactNode;
+}) {
   const location = useLocation();
   const afterId = location.pathname.slice(location.pathname.indexOf(clientId) + clientId.length);
   const openTab = TABS.find((tab) => tab.segment === (afterId.split('/')[1] ?? ''));
-  useDocumentTitle(openTab !== undefined ? `${openTab.label} — ${client.name}` : `Portal — ${client.name}`);
+  useDocumentTitle(
+    openTab !== undefined ? `${openTab.label} — ${client.name}` : `Portal — ${client.name}`,
+  );
   return (
     <div className="portal-shell">
       <PortalHeader clientName={client.name} />
@@ -187,7 +208,11 @@ export function PortalHomePage() {
     if (clients.data !== undefined && me.me.role !== 'admin' && clients.data.items.length === 1) {
       const only = clients.data.items[0];
       if (only !== undefined) {
-        void navigate({ to: '/portal/$clientId/materials', params: { clientId: only.id }, replace: true });
+        void navigate({
+          to: '/portal/$clientId/materials',
+          params: { clientId: only.id },
+          replace: true,
+        });
       }
     }
   }, [clients.data, me.me.role, navigate]);
@@ -215,11 +240,19 @@ export function PortalHomePage() {
             </span>
           </div>
           <div className="client-actions">
-            <Link className="btn btn-sm" to="/portal/$clientId/materials" params={{ clientId: client.id }}>
+            <Link
+              className="btn btn-sm"
+              to="/portal/$clientId/materials"
+              params={{ clientId: client.id }}
+            >
               Abrir portal
             </Link>
             {me.me.role === 'admin' && (
-              <Link className="btn btn-sm" to="/admin/clients/$clientId" params={{ clientId: client.id }}>
+              <Link
+                className="btn btn-sm"
+                to="/admin/clients/$clientId"
+                params={{ clientId: client.id }}
+              >
                 Administrar
               </Link>
             )}
@@ -229,4 +262,3 @@ export function PortalHomePage() {
     </ul>
   );
 }
-

@@ -162,9 +162,9 @@ async function fixture(count = 1, controls: Controls = {}) {
     await writeJson(project, 'publication/draft.json', edited);
     await runCreatorQa(project, media);
     const plan = await planPublication(project, 0);
-    if (!plan.digest || !plan.media) throw new Error('Fixture plan missing hashes');
+    if (!plan.digest || !plan.media?.videoSha256 || !plan.media.coverSha256) throw new Error('Fixture plan missing legacy video hashes');
     await writeJson(project, 'publication/draft.json', { ...edited, approval: { approved: true, digest: plan.digest } });
-    entries.push({ projectPath, projectId: manifest.id, preset: manifest.preset, approval: { approved: true, digest: plan.digest }, media: plan.media,
+    entries.push({ projectPath, projectId: manifest.id, preset: manifest.preset, approval: { approved: true, digest: plan.digest }, media: { videoSha256: plan.media.videoSha256, coverSha256: plan.media.coverSha256 },
       targets: preset.publishing.targets.map((target) => ({ platform: target.platform, accountId: target.accountId, username: target.username })) });
     for (const target of preset.publishing.targets) keyProjects.set(`creator:${sha256(`${manifest.id}:${plan.media.videoSha256}:${target.accountId}`)}`, project);
   }

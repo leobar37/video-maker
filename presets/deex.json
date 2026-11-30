@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "deex",
+  "version": 2,
+  "name": "DEEX Store · anuncios verticales (IG, FB, TikTok)",
+  "identity": {
+    "palette": [
+      "#FAF9F6",
+      "#171B19",
+      "#ED642E",
+      "#FFFFFF"
+    ],
+    "fonts": [
+      "Arial",
+      "Helvetica",
+      "sans-serif"
+    ],
+    "tone": "Español claro, directo y cercano; vendedor sin exagerar. Compradores de DEEX.",
+    "rules": [
+      "Precios reales del catálogo Avileo; nunca inventar descuentos, promociones, garantías, envío ni redes.",
+      "El producto en pantalla es siempre la foto real del catálogo; la IA solo aporta el entorno y el movimiento.",
+      "Aprobar por proyecto el render y el texto exactos antes de publicar.",
+      "Publicar solo en las cuentas verificadas del perfil Deex Store."
+    ]
+  },
+  "editing": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "captions": {
+      "component": "WordSubtitles",
+      "cameraYPercent": 62,
+      "screenYPercent": 58,
+      "maxWords": 4,
+      "maxChars": 26,
+      "fontSize": 54,
+      "accentColor": "#ED642E",
+      "textColor": "#FFFFFF"
+    },
+    "audio": {
+      "source": "original",
+      "tracks": 1,
+      "ttsByDefault": false,
+      "musicByDefault": true,
+      "targetLufs": -14,
+      "lufsTolerance": 1.2,
+      "maxTruePeakDbtp": -1,
+      "normalizationTargetTruePeakDbtp": -1.5
+    },
+    "cuts": {
+      "requireAcousticEvidence": true,
+      "neverCutFromAsrAlone": true,
+      "preserveEffectPoses": true,
+      "preserveCompletePhrases": true
+    },
+    "render": {
+      "strategy": "remotion-film",
+      "videoCodec": "h264",
+      "pixelFormat": "yuv420p",
+      "audioCodec": "aac",
+      "sampleRate": 48000,
+      "audioBitrate": "192k"
+    }
+  },
+  "publishing": {
+    "provider": "zernio",
+    "profile": {
+      "name": "Deex Store",
+      "id": "6abf1b852117c6cd35c363bc"
+    },
+    "targets": [
+      {
+        "platform": "instagram",
+        "accountId": "6abfe570989b4c05d815a9b6",
+        "username": "deexxstore",
+        "constraints": {
+          "maxDurationSeconds": 900,
+          "maxTextCharacters": 2200
+        }
+      },
+      {
+        "platform": "facebook",
+        "accountId": "6abf1cd57362daed829a08f7",
+        "username": "Deex Store",
+        "constraints": {
+          "maxDurationSeconds": 900,
+          "maxTextCharacters": 5000
+        }
+      },
+      {
+        "platform": "tiktok",
+        "accountId": "6ac0266dfff5baaa497bb900",
+        "username": "deex_store_",
+        "constraints": {
+          "maxDurationSeconds": 600,
+          "maxTextCharacters": 2200
+        },
+        "options": {
+          "privacyLevel": "PUBLIC_TO_EVERYONE",
+          "allowComment": true,
+          "allowDuet": false,
+          "allowStitch": true
+        }
+      }
+    ],
+    "maxHashtags": 5,
+    "discloseSyntheticMediaWhenPresent": true
+  },
+  "safety": {
+    "publishRequiresExplicitApproval": true,
+    "paidGenerationRequiresNewBudgetApproval": true,
+    "neverRetryUncertainPublication": true,
+    "uploadOnlyFinalAndCover": true,
+    "preserveOriginals": true
+  }
+}
